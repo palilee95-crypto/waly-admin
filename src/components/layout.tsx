@@ -61,6 +61,7 @@ export const AppLayout: React.FC<LayoutProps> = ({ children }) => {
     : [
         { title: 'Dashboard', path: '/dashboard', category: 'Pages' },
         { title: 'Merchants Queue', path: '/merchants', category: 'Pages' },
+        { title: 'Demo Stands', path: '/demo-stands', category: 'Pages' },
         { title: 'Users Support', path: '/users', category: 'Pages' },
         { title: 'Shipping & Hardware Orders', path: '/shipping', category: 'Pages' },
         { title: 'Billing & Subscriptions', path: '/subscriptions', category: 'Pages' },
@@ -114,6 +115,7 @@ export const AppLayout: React.FC<LayoutProps> = ({ children }) => {
     : [
         { name: 'Dashboard', icon: 'dashboard', route: '/dashboard' },
         { name: 'Merchants', icon: 'storefront', route: '/merchants' },
+        { name: 'Demo Stands', icon: 'smart_display', route: '/demo-stands' },
         { name: 'Users', icon: 'group', route: '/users' },
         { name: 'Sales Agents', icon: 'badge', route: '/sales-agents' },
         { name: 'Billing', icon: 'credit_card', route: '/subscriptions' },

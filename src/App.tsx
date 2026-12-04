@@ -36,6 +36,7 @@ import { SubscriptionList } from './pages/subscriptions/list';
 import { SalesAgentList } from './pages/sales-agents/list';
 import { SystemSettingsPage } from './pages/settings';
 import { ShippingOrderList } from './pages/shipping/list';
+import { DemoStandsList } from './pages/demo-stands/list';
 
 
 // Theme Configuration matching code.html tokens (Geometric Precision)
@@ -171,6 +172,7 @@ export const App: React.FC = () => {
                 {/* Merchants */}
                 <Route path="/merchants" element={<MerchantList />} />
                 <Route path="/merchants/:id" element={<MerchantShow />} />
+                <Route path="/demo-stands" element={<DemoStandsList />} />
                 
                 {/* Users */}
                 <Route path="/users" element={<UserList />} />

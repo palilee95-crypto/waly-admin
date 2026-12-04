@@ -6,6 +6,7 @@ import { PlusOutlined, DeleteOutlined, QrcodeOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs';
 import { Link } from 'react-router-dom';
 import { pb } from '../../lib/pocketbase';
+import { appendNonDemoFilter, supportsIsDemoFilter } from '../../lib/demoFilter';
 import { ActivationCodesTab } from './components/ActivationCodesTab';
 
 export const SubscriptionList: React.FC = () => {
@@ -238,9 +239,17 @@ export const SubscriptionList: React.FC = () => {
   React.useEffect(() => {
     const loadQuotas = async () => {
       try {
+        const hasDemoCol = await supportsIsDemoFilter();
         const [cards, codes] = await Promise.all([
-          pb.collection('loyalty_cards').getFullList({ fields: 'id,merchant', requestKey: null }),
-          pb.collection('activation_codes').getFullList({ filter: 'is_redeemed = true', requestKey: null }),
+          pb.collection('loyalty_cards').getFullList({
+            filter: appendNonDemoFilter('', 'merchant.is_demo', hasDemoCol),
+            fields: 'id,merchant',
+            requestKey: null,
+          }),
+          pb.collection('activation_codes').getFullList({
+            filter: 'is_redeemed = true && plan != "affiliate_demo" && code !~ "RSVD-"',
+            requestKey: null,
+          }),
         ]);
 
         const cardCounts: Record<string, number> = {};

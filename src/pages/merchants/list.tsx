@@ -3,6 +3,7 @@ import { useTable, useUpdate } from '@refinedev/core';
 import { message, Modal } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { pb } from '../../lib/pocketbase';
+import { appendNonDemoFilter, supportsIsDemoFilter } from '../../lib/demoFilter';
 
 export const MerchantList: React.FC = () => {
   const navigate = useNavigate();
@@ -88,10 +89,21 @@ export const MerchantList: React.FC = () => {
   useEffect(() => {
     const loadQuotas = async () => {
       try {
+        const hasDemoCol = await supportsIsDemoFilter();
         const [subs, cards, codes] = await Promise.all([
-          pb.collection('subscriptions').getFullList({ filter: 'status = "active" || status = "trialing"', requestKey: null }),
-          pb.collection('loyalty_cards').getFullList({ fields: 'id,merchant', requestKey: null }),
-          pb.collection('activation_codes').getFullList({ filter: 'is_redeemed = true', requestKey: null }),
+          pb.collection('subscriptions').getFullList({
+            filter: appendNonDemoFilter('status = "active" || status = "trialing"', 'merchant.is_demo', hasDemoCol),
+            requestKey: null,
+          }),
+          pb.collection('loyalty_cards').getFullList({
+            filter: appendNonDemoFilter('', 'merchant.is_demo', hasDemoCol),
+            fields: 'id,merchant',
+            requestKey: null,
+          }),
+          pb.collection('activation_codes').getFullList({
+            filter: 'is_redeemed = true && plan != "affiliate_demo" && code !~ "RSVD-"',
+            requestKey: null,
+          }),
         ]);
 
         const cardCounts: Record<string, number> = {};

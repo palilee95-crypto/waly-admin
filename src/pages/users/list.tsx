@@ -3,6 +3,7 @@ import { useTable, useUpdate } from '@refinedev/core';
 import { Modal, Form, Input, Select, Button, message, Pagination, Popconfirm } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import { pb } from '../../lib/pocketbase';
+import { appendNonDemoFilter, supportsIsDemoFilter } from '../../lib/demoFilter';
 
 const getPlanInfo = (sub: any) => {
   if (!sub) {
@@ -134,10 +135,20 @@ export const UserList: React.FC = () => {
   useEffect(() => {
     const fetchCounts = async () => {
       try {
+        const hasDemoCol = await supportsIsDemoFilter();
         const [allRes, custRes, merchRes] = await Promise.all([
-          pb.collection('users').getList(1, 1, { requestKey: null }),
-          pb.collection('users').getList(1, 1, { filter: 'role = "customer"', requestKey: null }),
-          pb.collection('users').getList(1, 1, { filter: 'role = "merchant"', requestKey: null }),
+          pb.collection('users').getList(1, 1, {
+            filter: appendNonDemoFilter('', 'is_demo', hasDemoCol),
+            requestKey: null,
+          }),
+          pb.collection('users').getList(1, 1, {
+            filter: appendNonDemoFilter('role = "customer"', 'is_demo', hasDemoCol),
+            requestKey: null,
+          }),
+          pb.collection('users').getList(1, 1, {
+            filter: appendNonDemoFilter('role = "merchant"', 'is_demo', hasDemoCol),
+            requestKey: null,
+          }),
         ]);
         setRoleCounts({
           all: allRes.totalItems,
@@ -156,13 +167,16 @@ export const UserList: React.FC = () => {
     const fetchMerchantsAndSubs = async () => {
       try {
         setLoadingMerchants(true);
+        const hasDemoCol = await supportsIsDemoFilter();
         const [merchantRecords, subRecords] = await Promise.all([
           pb.collection('merchants').getFullList({
+            filter: appendNonDemoFilter('', 'is_demo', hasDemoCol),
             sort: 'name',
             fields: 'id,name,status,category,owner',
             requestKey: null,
           }),
           pb.collection('subscriptions').getFullList({
+            filter: appendNonDemoFilter('', 'merchant.is_demo', hasDemoCol),
             sort: '-created',
             requestKey: null,
           }),
