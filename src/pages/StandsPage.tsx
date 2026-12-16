@@ -1,0 +1,1070 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import dayjs from 'dayjs';
+import {
+  QrCode,
+  Plus,
+  Repeat,
+  Download,
+  Copy,
+  Trash2,
+  Search,
+  RefreshCw,
+  Check,
+  X,
+  Edit3,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  ArrowRight,
+  CheckCircle2,
+} from 'lucide-react';
+import { pb } from '../lib/pocketbase';
+import { generateActivationQrSheetPdf } from '../lib/activationQrSheetPdf';
+import { isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
+import { downloadBlob, formatDate, getEnvInfo, writeAdminAudit } from '../lib/format';
+import { useToast } from '../context/ToastContext';
+
+type StandsTab = 'codes' | 'replace' | 'demo';
+
+const CHARSET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+function randomBlock(len = 4): string {
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += CHARSET.charAt(Math.floor(Math.random() * CHARSET.length));
+  }
+  return out;
+}
+function generateCodeString(prefix = 'RSV'): string {
+  const clean = (prefix || 'RSV').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'RSV';
+  return `${clean}-${randomBlock(4)}-${randomBlock(4)}`;
+}
+
+function parseDemoRemark(remark: string): { standNum: string; standOrder: number; persona: string } {
+  const m = /#(\d{1,3})(?:\s+(cafe|barber|salon))?/i.exec(remark || '');
+  if (!m || !m[1]) return { standNum: '—', standOrder: 9999, persona: '' };
+  const n = parseInt(m[1], 10);
+  return {
+    standNum: `#${String(n).padStart(3, '0')}`,
+    standOrder: Number.isFinite(n) ? n : 9999,
+    persona: (m[2] || '').toLowerCase(),
+  };
+}
+
+export const StandsPage: React.FC = () => {
+  const toast = useToast();
+  const env = getEnvInfo();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [tab, setTab] = useState<StandsTab>('codes');
+  const [codes, setCodes] = useState<any[]>([]);
+  const [demoMerchants, setDemoMerchants] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Codes tab filters
+  const [statusFilter, setStatusFilter] = useState<'all' | 'available' | 'redeemed'>('all');
+  const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [buildingPdf, setBuildingPdf] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+
+  // Inline remark edit
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [remarkDraft, setRemarkDraft] = useState('');
+  const [savingRemark, setSavingRemark] = useState(false);
+
+  // Batch generator modal
+  const [genOpen, setGenOpen] = useState(false);
+  const [genPrefix, setGenPrefix] = useState('RSV');
+  const [genQty, setGenQty] = useState('24');
+  const [genQuota, setGenQuota] = useState('500');
+  const [genChannel, setGenChannel] = useState('tiktok_shop');
+  const [genRemark, setGenRemark] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const [lastBatch, setLastBatch] = useState<{ codes: string[]; quota: number } | null>(null);
+
+  // Replacement stand swap state
+  const [oldCodeInput, setOldCodeInput] = useState('');
+  const [newCodeInput, setNewCodeInput] = useState('');
+  const [keepOldActive, setKeepOldActive] = useState(false);
+  const [swapping, setSwapping] = useState(false);
+  const [swapResult, setSwapResult] = useState<any | null>(null);
+
+  // Demo reset state
+  const [resettingDemoId, setResettingDemoId] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const hasDemoCol = await supportsIsDemoFilter();
+      const [allCodes, dMerchants] = await Promise.all([
+        pb
+          .collection('activation_codes')
+          .getFullList({
+            sort: '-created',
+            expand: 'redeemed_by',
+            requestKey: null,
+          })
+          .catch(() => []),
+        pb
+          .collection('merchants')
+          .getFullList({
+            filter: hasDemoCol ? 'is_demo = true' : '',
+            sort: 'created',
+            requestKey: null,
+          })
+          .then((list) => list.filter(isDemoRecord))
+          .catch(() => []),
+      ]);
+      setCodes(allCodes);
+      setDemoMerchants(dMerchants);
+    } catch (err: any) {
+      toast.error('Failed to load stand codes', err?.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    const action = searchParams.get('action');
+    const q = searchParams.get('search');
+    let dirty = false;
+    const next = new URLSearchParams(searchParams);
+
+    if (t === 'replace' || t === 'demo' || t === 'codes') {
+      setTab(t);
+      next.delete('tab');
+      dirty = true;
+    }
+    if (action === 'generate') {
+      setTab('codes');
+      setLastBatch(null);
+      setGenOpen(true);
+      next.delete('action');
+      dirty = true;
+    }
+    if (q) {
+      setSearch(q);
+      next.delete('search');
+      dirty = true;
+    }
+    if (dirty) setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const regularCodes = useMemo(
+    () => codes.filter((c) => !String(c.code || '').startsWith('RSVD-') && c.plan !== 'affiliate_demo'),
+    [codes]
+  );
+
+  const availableCodes = useMemo(() => regularCodes.filter((c) => !c.is_redeemed), [regularCodes]);
+  const redeemedCodes = useMemo(
+    () => regularCodes.filter((c) => c.is_redeemed && c.redeemed_by),
+    [regularCodes]
+  );
+
+  const filteredCodes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return regularCodes.filter((c) => {
+      if (statusFilter === 'available' && c.is_redeemed) return false;
+      if (statusFilter === 'redeemed' && !c.is_redeemed) return false;
+      if (!q) return true;
+      return (
+        String(c.code || '').toLowerCase().includes(q) ||
+        String(c.remark || '').toLowerCase().includes(q) ||
+        String(c.expand?.redeemed_by?.name || '').toLowerCase().includes(q) ||
+        String(c.redeemed_by || '').toLowerCase().includes(q)
+      );
+    });
+  }, [regularCodes, statusFilter, search]);
+
+  const handleCopy = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`Copied ${label}`);
+    } catch {
+      toast.error('Copy failed');
+    }
+  };
+
+  const handleDownloadQrSheet = async (codeStrings: string[], quota: number) => {
+    if (!codeStrings.length) {
+      toast.info('Select at least one activation code first');
+      return;
+    }
+    setBuildingPdf(true);
+    try {
+      const bytes = await generateActivationQrSheetPdf({
+        codes: codeStrings,
+        quota,
+      });
+      const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' });
+      const fname = `Risev_29mm_QR_Sheet_${codeStrings.length}codes_${dayjs().format('YYYYMMDD')}.pdf`;
+      downloadBlob(blob, fname);
+      toast.success(`Downloaded 29mm QR PDF (${codeStrings.length} stickers)`);
+    } catch (err: any) {
+      toast.error('Failed to build QR PDF', err?.message);
+    } finally {
+      setBuildingPdf(false);
+    }
+  };
+
+  const handleGenerateBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = Math.min(200, Math.max(1, Number(genQty) || 1));
+    const quota = Math.max(100, Number(genQuota) || 500);
+    setGenerating(true);
+    const createdCodes: string[] = [];
+    try {
+      for (let i = 0; i < qty; i++) {
+        const codeStr = generateCodeString(genPrefix);
+        await pb.collection('activation_codes').create(
+          {
+            code: codeStr,
+            plan: 'stand_bundle',
+            quota,
+            is_redeemed: false,
+            channel: genChannel,
+            remark: genRemark.trim(),
+          },
+          { requestKey: null }
+        );
+        createdCodes.push(codeStr);
+      }
+      await writeAdminAudit({
+        action: 'stands_generate_batch',
+        targetType: 'activation_codes',
+        summary: `Generated ${createdCodes.length} activation codes (${quota} quota, ${genChannel})`,
+        details: { count: createdCodes.length, quota, channel: genChannel, prefix: genPrefix },
+      });
+      setLastBatch({ codes: createdCodes, quota });
+      toast.success(`Generated ${createdCodes.length} stand activation codes`);
+      await loadData();
+    } catch (err: any) {
+      toast.error('Batch generation failed', err?.message);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleBulkRevoke = async () => {
+    const targets = regularCodes.filter((c) => selectedIds.has(c.id) && !c.is_redeemed);
+    if (!targets.length) return;
+    if (!window.confirm(`Permanently revoke ${targets.length} unredeemed activation code(s)?`)) return;
+    setRevoking(true);
+    let ok = 0;
+    for (const item of targets) {
+      try {
+        await pb.collection('activation_codes').delete(item.id, { requestKey: null });
+        ok += 1;
+      } catch {
+        // continue
+      }
+    }
+    await writeAdminAudit({
+      action: 'stands_bulk_revoke',
+      targetType: 'activation_codes',
+      summary: `Revoked ${ok} unredeemed activation codes`,
+    });
+    setSelectedIds(new Set());
+    setRevoking(false);
+    toast.success(`Revoked ${ok} code${ok === 1 ? '' : 's'}`);
+    await loadData();
+  };
+
+  const handleSaveRemark = async (id: string) => {
+    setSavingRemark(true);
+    try {
+      await pb.collection('activation_codes').update(id, { remark: remarkDraft.trim() }, { requestKey: null });
+      setEditingId(null);
+      toast.success('Remark updated');
+      await loadData();
+    } catch (err: any) {
+      toast.error('Failed to save remark', err?.message);
+    } finally {
+      setSavingRemark(false);
+    }
+  };
+
+  const selectedOldRecord = useMemo(
+    () => redeemedCodes.find((c) => c.code.toUpperCase() === oldCodeInput.trim().toUpperCase()),
+    [redeemedCodes, oldCodeInput]
+  );
+  const selectedNewRecord = useMemo(
+    () => availableCodes.find((c) => c.code.toUpperCase() === newCodeInput.trim().toUpperCase()),
+    [availableCodes, newCodeInput]
+  );
+
+  const handleReplacementSwap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!oldCodeInput.trim() || !newCodeInput.trim()) {
+      toast.error('Select both the broken stand code and the new replacement code');
+      return;
+    }
+    setSwapping(true);
+    setSwapResult(null);
+    try {
+      const res: any = await pb.send('/api/risev/admin/stands/replace', {
+        method: 'POST',
+        body: {
+          old_code: oldCodeInput.trim().toUpperCase(),
+          new_code: newCodeInput.trim().toUpperCase(),
+          keep_old_active: keepOldActive,
+        },
+        requestKey: null,
+      });
+      setSwapResult(res);
+      toast.success(`Swapped stand for ${res.merchant_name}`, `${res.old_code} → ${res.new_code}`);
+      setOldCodeInput('');
+      setNewCodeInput('');
+      setKeepOldActive(false);
+      await loadData();
+    } catch (err: any) {
+      toast.error('Replacement swap failed', err?.response?.message || err?.message);
+    } finally {
+      setSwapping(false);
+    }
+  };
+
+  const demoRows = useMemo(() => {
+    const demoCodes = codes.filter(
+      (c) => String(c.code || '').startsWith('RSVD-') || c.plan === 'affiliate_demo'
+    );
+    const byId = new Map<string, any>();
+    demoMerchants.forEach((m) => byId.set(m.id, m));
+
+    return demoCodes
+      .map((c) => {
+        const parsed = parseDemoRemark(c.remark || '');
+        const linked = c.redeemed_by ? byId.get(c.redeemed_by) : null;
+        const standDigits = String(linked?.metadata?.demo?.stand || parsed.standNum.replace('#', '') || '').padStart(
+          3,
+          '0'
+        );
+        const hasStand = /^\d{3}$/.test(standDigits);
+        return {
+          id: c.id,
+          standNum: hasStand ? `#${standDigits}` : parsed.standNum,
+          standOrder: hasStand ? parseInt(standDigits, 10) : parsed.standOrder,
+          code: c.code,
+          storeName: linked?.name || 'Unlinked Demo Code',
+          persona: linked?.metadata?.demo?.persona || parsed.persona || 'cafe',
+          posPhone: hasStand ? `011-9900 0${standDigits}` : '—',
+          posPassword: hasStand ? `RisevDemo${standDigits}` : '—',
+          merchantId: linked?.id || '',
+        };
+      })
+      .sort((a, b) => a.standOrder - b.standOrder);
+  }, [codes, demoMerchants]);
+
+  const handleResetDemo = async (merchantId: string, label: string) => {
+    setResettingDemoId(merchantId);
+    try {
+      await pb.send('/api/risev/demo/reset', {
+        method: 'POST',
+        body: { merchant_id: merchantId },
+        requestKey: null,
+      });
+      toast.success(`Reset demo stand ${label}`);
+      await loadData();
+    } catch (err: any) {
+      toast.error('Demo reset failed', err?.message);
+    } finally {
+      setResettingDemoId(null);
+    }
+  };
+
+  const selectedRecords = regularCodes.filter((c) => selectedIds.has(c.id));
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-muted">
+            Hardware &amp; QR Operations
+          </p>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink mt-1">
+            Stands &amp; QR Codes
+          </h1>
+          <p className="text-sm text-ink-muted mt-1">
+            Generate activation batches, print 29mm A4 QR stickers, or swap broken stands without quota drift.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={loadData} disabled={loading} className="btn-secondary text-xs">
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLastBatch(null);
+              setGenOpen(true);
+            }}
+            className="btn-primary text-xs"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Generate Batch</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-Tabs */}
+      <div className="flex items-center gap-1.5 border-b border-hairline pb-3 overflow-x-auto">
+        {(
+          [
+            { id: 'codes', label: `Activation Codes (${regularCodes.length})`, icon: QrCode },
+            { id: 'replace', label: 'Replacement Stand Swap', icon: Repeat },
+            { id: 'demo', label: `Demo Stands (${demoRows.length})`, icon: Sparkles },
+          ] as const
+        ).map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-ink text-white'
+                  : 'bg-paper border border-hairline text-ink-secondary hover:bg-subtle'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: ACTIVATION CODES */}
+      {tab === 'codes' && (
+        <div className="space-y-4">
+          {/* KPI Row */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="editorial-card p-4">
+              <p className="text-[11px] font-semibold uppercase text-ink-muted">Total Codes</p>
+              <p className="font-display text-2xl font-bold text-ink num mt-1">{regularCodes.length}</p>
+            </div>
+            <div className="editorial-card p-4">
+              <p className="text-[11px] font-semibold uppercase text-ink-muted">Available Stock</p>
+              <p className="font-display text-2xl font-bold text-emerald-700 num mt-1">
+                {availableCodes.length}
+              </p>
+            </div>
+            <div className="editorial-card p-4">
+              <p className="text-[11px] font-semibold uppercase text-ink-muted">Redeemed</p>
+              <p className="font-display text-2xl font-bold text-ink num mt-1">
+                {regularCodes.length - availableCodes.length}
+              </p>
+            </div>
+            <div className="editorial-card p-4">
+              <p className="text-[11px] font-semibold uppercase text-ink-muted">Selected for PDF</p>
+              <p className="font-display text-2xl font-bold text-ink num mt-1">{selectedIds.size}</p>
+            </div>
+          </div>
+
+          <section className="editorial-card overflow-hidden">
+            {/* Toolbar */}
+            <div className="px-5 py-4 border-b border-hairline flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['all', 'available', 'redeemed'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    aria-pressed={statusFilter === st}
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold capitalize transition-colors ${
+                      statusFilter === st ? 'bg-ink text-white' : 'text-ink-secondary hover:bg-subtle'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+
+                {selectedIds.size > 0 && (
+                  <div className="flex items-center gap-2 ml-2 pl-2 border-l border-hairline">
+                    <button
+                      type="button"
+                      disabled={buildingPdf}
+                      onClick={() =>
+                        handleDownloadQrSheet(
+                          selectedRecords.map((r) => r.code),
+                          Number(selectedRecords[0]?.quota) || 500
+                        )
+                      }
+                      className="btn-primary text-xs py-1.5"
+                    >
+                      {buildingPdf ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>Print 29mm PDF ({selectedIds.size})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={revoking}
+                      onClick={handleBulkRevoke}
+                      className="btn-secondary text-xs py-1.5 text-rose-700 hover:bg-rose-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Revoke</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search code, store, remark…"
+                  className="editorial-input pl-8 py-2 text-xs sm:w-64"
+                />
+              </div>
+            </div>
+
+            {/* Table */}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-canvas/80 border-b border-hairline text-[11px] uppercase tracking-wider text-ink-muted">
+                  <tr>
+                    <th className="w-10 px-4 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Select available codes"
+                        checked={
+                          availableCodes.length > 0 &&
+                          filteredCodes.filter((c) => !c.is_redeemed).every((c) => selectedIds.has(c.id)) &&
+                          filteredCodes.some((c) => !c.is_redeemed)
+                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            setSelectedIds(
+                              new Set(filteredCodes.filter((c) => !c.is_redeemed).map((c) => c.id))
+                            );
+                          } else {
+                            setSelectedIds(new Set());
+                          }
+                        }}
+                        className="rounded accent-ink"
+                      />
+                    </th>
+                    <th className="text-left px-4 py-3 font-semibold">Code</th>
+                    <th className="text-left px-4 py-3 font-semibold">Status &amp; Store</th>
+                    <th className="text-left px-4 py-3 font-semibold hidden md:table-cell">Quota</th>
+                    <th className="text-left px-4 py-3 font-semibold hidden lg:table-cell">Remark</th>
+                    <th className="text-right px-5 py-3 font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-hairline">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={6} className="px-5 py-14 text-center text-xs text-ink-muted">
+                        Loading stand codes…
+                      </td>
+                    </tr>
+                  ) : filteredCodes.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-5 py-14 text-center text-xs text-ink-muted">
+                        No activation codes match your filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredCodes.slice(0, 120).map((c) => {
+                      const isChecked = selectedIds.has(c.id);
+                      const isEditing = editingId === c.id;
+                      return (
+                        <tr key={c.id} className="hover:bg-canvas/60 transition-colors">
+                          <td className="px-4 py-3 text-center">
+                            {!c.is_redeemed && (
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {
+                                  setSelectedIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(c.id)) next.delete(c.id);
+                                    else next.add(c.id);
+                                    return next;
+                                  });
+                                }}
+                                className="rounded accent-ink"
+                              />
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span className="font-mono font-semibold text-xs text-ink">{c.code}</span>
+                            <span className="block text-[11px] text-ink-muted">
+                              {c.channel || 'manual'} · {formatDate(c.created)}
+                            </span>
+                          </td>
+
+                          <td className="px-4 py-3">
+                            {c.is_redeemed ? (
+                              <div>
+                                <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded-full bg-subtle text-ink-secondary border border-hairline">
+                                  Redeemed
+                                </span>
+                                <p className="text-xs font-medium text-ink mt-1 truncate max-w-[200px]">
+                                  {c.expand?.redeemed_by?.name || (c.redeemed_by ? c.redeemed_by : 'Retired')}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                Available
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-3 hidden md:table-cell text-xs font-semibold text-ink num">
+                            {(Number(c.quota) || 500).toLocaleString()}
+                          </td>
+
+                          <td className="px-4 py-3 hidden lg:table-cell">
+                            {isEditing ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="text"
+                                  value={remarkDraft}
+                                  onChange={(e) => setRemarkDraft(e.target.value)}
+                                  className="editorial-input py-1 px-2 text-xs max-w-[200px]"
+                                  autoFocus
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingRemark}
+                                  onClick={() => handleSaveRemark(c.id)}
+                                  className="p-1 rounded bg-ink text-white"
+                                >
+                                  <Check className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingId(null)}
+                                  className="p-1 rounded bg-subtle text-ink-muted"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(c.id);
+                                  setRemarkDraft(c.remark || '');
+                                }}
+                                className="group inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink max-w-[220px]"
+                              >
+                                <span className="truncate">{c.remark || 'Add remark…'}</span>
+                                <Edit3 className="w-3 h-3 opacity-0 group-hover:opacity-100 shrink-0" />
+                              </button>
+                            )}
+                          </td>
+
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(`${env.webBaseUrl}/nfc?c=${c.code}`, 'Stand URL')}
+                                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle"
+                                title="Copy NFC/QR URL"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={buildingPdf}
+                                onClick={() => handleDownloadQrSheet([c.code], Number(c.quota) || 500)}
+                                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle"
+                                title="Download 29mm QR PDF"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: REPLACEMENT STAND SWAP */}
+      {tab === 'replace' && (
+        <div className="max-w-3xl space-y-5">
+          <div className="editorial-card p-6 space-y-5">
+            <div>
+              <h2 className="font-display text-lg font-bold text-ink">
+                1-Click Broken Stand Replacement Swap
+              </h2>
+              <p className="text-xs text-ink-muted mt-1 leading-relaxed">
+                Atomically binds a new unredeemed QR stand to the merchant&apos;s exact store &amp; branch
+                while preserving their exact customer quota (zero accidental +500 inflation).
+              </p>
+            </div>
+
+            <form onSubmit={handleReplacementSwap} className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+                    1. Existing Broken Stand Code *
+                  </label>
+                  <input
+                    list="redeemed-codes-list"
+                    value={oldCodeInput}
+                    onChange={(e) => setOldCodeInput(e.target.value)}
+                    placeholder="e.g. RSV-T5AB-VUH6"
+                    className="editorial-input font-mono text-xs uppercase"
+                  />
+                  <datalist id="redeemed-codes-list">
+                    {redeemedCodes.slice(0, 150).map((c) => (
+                      <option key={c.id} value={c.code}>
+                        {c.expand?.redeemed_by?.name || c.redeemed_by} (Quota {c.quota || 500})
+                      </option>
+                    ))}
+                  </datalist>
+                  {selectedOldRecord && (
+                    <p className="text-xs text-emerald-700 font-medium mt-1.5">
+                      Store: {selectedOldRecord.expand?.redeemed_by?.name || selectedOldRecord.redeemed_by} ·
+                      Quota: {(selectedOldRecord.quota || 500).toLocaleString()}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+                    2. New Unredeemed Replacement Code *
+                  </label>
+                  <input
+                    list="available-codes-list"
+                    value={newCodeInput}
+                    onChange={(e) => setNewCodeInput(e.target.value)}
+                    placeholder="e.g. RSV-CB29-NB5T"
+                    className="editorial-input font-mono text-xs uppercase"
+                  />
+                  <datalist id="available-codes-list">
+                    {availableCodes.slice(0, 150).map((c) => (
+                      <option key={c.id} value={c.code}>
+                        Available · Base quota {c.quota || 500}
+                      </option>
+                    ))}
+                  </datalist>
+                  {selectedNewRecord && (
+                    <p className="text-xs text-ink-secondary mt-1.5">
+                      Unredeemed stock · Ready to bind
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Split Mode when old quota > 500 */}
+              {selectedOldRecord && Number(selectedOldRecord.quota || 500) > 500 && (
+                <label className="flex items-start gap-3 p-4 rounded-xl bg-canvas border border-hairline cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={keepOldActive}
+                    onChange={(e) => setKeepOldActive(e.target.checked)}
+                    className="mt-0.5 accent-ink"
+                  />
+                  <div>
+                    <span className="text-xs font-semibold text-ink block">
+                      Keep old stand link active during transit (split quota)
+                    </span>
+                    <span className="text-xs text-ink-muted">
+                      Splits {Number(selectedOldRecord.quota)} into{' '}
+                      {Number(selectedOldRecord.quota) - 500} (old) + 500 (new) so both QR links work until
+                      the replacement stand arrives.
+                    </span>
+                  </div>
+                </label>
+              )}
+
+              {/* Live Preview Box */}
+              {selectedOldRecord && selectedNewRecord && (
+                <div className="rounded-2xl bg-risev-soft/70 border border-risev/40 p-4 flex items-center justify-between gap-4 text-xs">
+                  <div>
+                    <p className="font-semibold text-ink">
+                      {selectedOldRecord.expand?.redeemed_by?.name || 'Merchant'}
+                    </p>
+                    <p className="text-ink-secondary mt-0.5 flex items-center gap-1.5 font-mono">
+                      <span>{selectedOldRecord.code}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      <span className="font-bold text-ink">{selectedNewRecord.code}</span>
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <span className="font-semibold text-ink num">
+                      Preserved Quota: {(Number(selectedOldRecord.quota) || 500).toLocaleString()}
+                    </span>
+                    <span className="block text-[11px] text-ink-secondary">
+                      {keepOldActive ? 'Both stands active (split)' : 'Old stand retired'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={swapping || !oldCodeInput.trim() || !newCodeInput.trim()}
+                className="btn-primary text-xs px-5"
+              >
+                {swapping ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Repeat className="w-3.5 h-3.5" />}
+                <span>{swapping ? 'Swapping stand…' : 'Execute Replacement Swap'}</span>
+              </button>
+            </form>
+          </div>
+
+          {swapResult && (
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-5 space-y-2">
+              <div className="flex items-center gap-2 text-emerald-900 font-semibold text-sm">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Replacement Stand Bound — {swapResult.merchant_name}</span>
+              </div>
+              <p className="text-xs text-emerald-800">
+                New QR URL:{' '}
+                <code className="font-mono font-semibold">
+                  {`${env.webBaseUrl}/nfc?c=${swapResult.new_code}`}
+                </code>{' '}
+                · Total quota preserved: {Number(swapResult.preserved_total_quota || 0).toLocaleString()}
+              </p>
+              <button
+                type="button"
+                onClick={() => handleCopy(`${env.webBaseUrl}/nfc?c=${swapResult.new_code}`, 'New Stand URL')}
+                className="btn-secondary text-xs py-1.5 mt-1"
+              >
+                <Copy className="w-3 h-3" /> Copy Replacement QR URL
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: DEMO STANDS */}
+      {tab === 'demo' && (
+        <section className="editorial-card overflow-hidden">
+          <div className="px-5 py-4 border-b border-hairline">
+            <h2 className="font-display text-base font-bold text-ink">Affiliate &amp; Demo Stands</h2>
+            <p className="text-xs text-ink-muted mt-0.5">
+              Isolated from live MRR and merchant counts. Reset any stand back to its clean scripted demo state.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-canvas/80 border-b border-hairline text-[11px] uppercase tracking-wider text-ink-muted">
+                <tr>
+                  <th className="text-left px-5 py-3 font-semibold">Stand</th>
+                  <th className="text-left px-4 py-3 font-semibold">Store / Persona</th>
+                  <th className="text-left px-4 py-3 font-semibold hidden md:table-cell">POS Login</th>
+                  <th className="text-right px-5 py-3 font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-hairline">
+                {demoRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-5 py-12 text-center text-xs text-ink-muted">
+                      No demo stands found in this environment.
+                    </td>
+                  </tr>
+                ) : (
+                  demoRows.map((d) => (
+                    <tr key={d.id} className="hover:bg-canvas/60">
+                      <td className="px-5 py-3">
+                        <span className="font-mono text-xs font-bold text-ink">{d.standNum}</span>
+                        <span className="block font-mono text-[11px] text-ink-muted">{d.code}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="text-sm font-semibold text-ink">{d.storeName}</p>
+                        <p className="text-xs text-ink-muted capitalize">{d.persona}</p>
+                      </td>
+                      <td className="px-4 py-3 hidden md:table-cell font-mono text-xs text-ink-secondary">
+                        <div>{d.posPhone}</div>
+                        <div className="text-ink-muted">{d.posPassword}</div>
+                      </td>
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`${env.webBaseUrl}/nfc?c=${d.code}`, 'Demo URL')}
+                            className="btn-secondary text-xs py-1.5 px-2.5"
+                          >
+                            <Copy className="w-3 h-3" /> Link
+                          </button>
+                          {d.merchantId && (
+                            <button
+                              type="button"
+                              disabled={resettingDemoId === d.merchantId}
+                              onClick={() => handleResetDemo(d.merchantId, d.standNum)}
+                              className="btn-secondary text-xs py-1.5 px-2.5"
+                            >
+                              <RotateCcw
+                                className={`w-3 h-3 ${
+                                  resettingDemoId === d.merchantId ? 'animate-spin' : ''
+                                }`}
+                              />
+                              <span>Reset</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Batch Generate Modal */}
+      {genOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-ink/40 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !generating) setGenOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md bg-paper border border-hairline rounded-2xl shadow-float overflow-hidden">
+            <div className="px-6 py-4 border-b border-hairline flex items-center justify-between">
+              <h2 className="font-display text-base font-bold text-ink">Generate Stand Activation Batch</h2>
+              <button
+                type="button"
+                onClick={() => setGenOpen(false)}
+                disabled={generating}
+                className="p-1 rounded-lg text-ink-muted hover:text-ink"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {lastBatch ? (
+              <div className="p-6 space-y-4">
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-xs text-emerald-900">
+                  <p className="font-semibold text-sm">
+                    Created {lastBatch.codes.length} activation code{lastBatch.codes.length === 1 ? '' : 's'}
+                  </p>
+                  <p className="mt-1 text-emerald-800">
+                    Each grants {lastBatch.quota.toLocaleString()} customer quota. Download the ready-to-cut
+                    29mm A4 QR sticker PDF below.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={buildingPdf}
+                  onClick={() => handleDownloadQrSheet(lastBatch.codes, lastBatch.quota)}
+                  className="btn-primary w-full py-3"
+                >
+                  {buildingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  <span>Download 29mm QR Sticker PDF ({lastBatch.codes.length})</span>
+                </button>
+
+                <button type="button" onClick={() => setGenOpen(false)} className="btn-secondary w-full">
+                  Done
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleGenerateBatch} className="p-6 space-y-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-secondary mb-1.5">Prefix</label>
+                    <input
+                      type="text"
+                      value={genPrefix}
+                      onChange={(e) => setGenPrefix(e.target.value.toUpperCase())}
+                      className="editorial-input font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-secondary mb-1.5">Quantity</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      value={genQty}
+                      onChange={(e) => setGenQty(e.target.value)}
+                      className="editorial-input text-xs num"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+                      Customer Quota
+                    </label>
+                    <select
+                      value={genQuota}
+                      onChange={(e) => setGenQuota(e.target.value)}
+                      className="editorial-select text-xs"
+                    >
+                      <option value="500">500 members</option>
+                      <option value="1000">1,000 members</option>
+                      <option value="3000">3,000 members</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-ink-secondary mb-1.5">Channel</label>
+                    <select
+                      value={genChannel}
+                      onChange={(e) => setGenChannel(e.target.value)}
+                      className="editorial-select text-xs"
+                    >
+                      <option value="tiktok_shop">TikTok Shop</option>
+                      <option value="shopee">Shopee</option>
+                      <option value="marketplace">Marketplace</option>
+                      <option value="manual">Direct / Manual</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+                    Batch Remark (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={genRemark}
+                    onChange={(e) => setGenRemark(e.target.value)}
+                    placeholder="e.g. Dec 2026 TikTok acrylic batch"
+                    className="editorial-input text-xs"
+                  />
+                </div>
+
+                <div className="pt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setGenOpen(false)}
+                    disabled={generating}
+                    className="btn-secondary text-xs"
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={generating} className="btn-primary text-xs">
+                    {generating ? 'Generating…' : `Generate ${genQty || 1} Codes`}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
