@@ -10,17 +10,20 @@ import {
   Package,
   Clock,
   ArrowUpRight,
+  Flame,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { appendNonDemoFilter, isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
 import { formatDate } from '../lib/format';
 import { useToast } from '../context/ToastContext';
 import { MerchantDetailDrawer } from '../components/MerchantDetailDrawer';
+import { GrowthRadarSection } from '../components/GrowthRadarSection';
 
 export const MerchantsPage: React.FC = () => {
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  const [activeView, setActiveView] = useState<'directory' | 'radar'>('directory');
   const [merchants, setMerchants] = useState<any[]>([]);
   const [subByMerchant, setSubByMerchant] = useState<Map<string, any>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -73,10 +76,21 @@ export const MerchantsPage: React.FC = () => {
 
   useEffect(() => {
     const openId = searchParams.get('open');
+    const tabParam = searchParams.get('tab');
+    let dirty = false;
+    const next = new URLSearchParams(searchParams);
+
     if (openId) {
       setSelectedMerchantId(openId);
-      const next = new URLSearchParams(searchParams);
       next.delete('open');
+      dirty = true;
+    }
+    if (tabParam === 'radar' || tabParam === 'directory') {
+      setActiveView(tabParam);
+      next.delete('tab');
+      dirty = true;
+    }
+    if (dirty) {
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, setSearchParams]);
@@ -149,18 +163,54 @@ export const MerchantsPage: React.FC = () => {
           </span>
         </div>
 
+        {activeView === 'directory' && (
+          <button
+            type="button"
+            onClick={loadData}
+            disabled={loading}
+            className="btn-secondary text-xs py-2 px-3.5 self-start sm:self-auto"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        )}
+      </div>
+
+      {/* Sub-Tabs Pill Bar: Directory | Growth & PRO Radar */}
+      <div className="inline-flex items-center gap-1 p-1 rounded-full bg-paper/90 border border-black/[0.045] shadow-card overflow-x-auto max-w-full">
         <button
           type="button"
-          onClick={loadData}
-          disabled={loading}
-          className="btn-secondary text-xs py-2 px-3.5 self-start sm:self-auto"
+          aria-pressed={activeView === 'directory'}
+          onClick={() => setActiveView('directory')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${
+            activeView === 'directory'
+              ? 'bg-[#1C1D22] text-white shadow-sm'
+              : 'text-ink-secondary hover:bg-subtle hover:text-ink'
+          }`}
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <Store className="w-3.5 h-3.5" />
+          <span>Directory ({merchants.length})</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={activeView === 'radar'}
+          onClick={() => setActiveView('radar')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${
+            activeView === 'radar'
+              ? 'bg-[#1C1D22] text-white shadow-sm'
+              : 'text-ink-secondary hover:bg-subtle hover:text-ink'
+          }`}
+        >
+          <Flame className="w-3.5 h-3.5 text-risev" />
+          <span>Growth &amp; PRO Radar</span>
         </button>
       </div>
 
-      {/* 4 Bento KPI Cards */}
+      {activeView === 'radar' ? (
+        <GrowthRadarSection onInspectMerchant={(mid) => setSelectedMerchantId(mid)} />
+      ) : (
+        <>
+          {/* 4 Bento KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bento-kpi-gold p-5 flex items-center gap-4">
           <div className="w-12 h-12 rounded-2xl bg-risev text-ink flex items-center justify-center shadow-pill shrink-0 relative z-10">
@@ -350,6 +400,8 @@ export const MerchantsPage: React.FC = () => {
           </table>
         </div>
       </section>
+        </>
+      )}
 
       <MerchantDetailDrawer
         merchantId={selectedMerchantId}
