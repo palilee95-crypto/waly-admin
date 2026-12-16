@@ -236,16 +236,14 @@ export const AppShell: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/')}
-              className="flex items-center gap-2.5 group focus:outline-none"
+              className="flex items-center group focus:outline-none pl-0.5"
+              aria-label="Risev Admin Home"
             >
               <img
-                src="/risev-logo.png"
+                src="/risev-wordmark.png"
                 alt="Risev"
-                className="w-9 h-9 rounded-2xl object-contain bg-risev p-1.5 shadow-pill shrink-0 group-hover:scale-[1.03] transition-transform"
+                className="h-[21px] sm:h-[23px] w-auto object-contain shrink-0 group-hover:opacity-80 transition-opacity"
               />
-              <span className="font-display font-extrabold text-[21px] tracking-[-0.03em] text-ink leading-none">
-                risev<sup className="text-[9px] font-bold text-ink-muted ml-0.5">®</sup>
-              </span>
             </button>
 
             <span
@@ -470,11 +468,10 @@ export const AppShell: React.FC = () => {
             <div className="px-5 h-16 border-b border-hairline flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <img
-                  src="/risev-logo.png"
+                  src="/risev-wordmark.png"
                   alt="Risev"
-                  className="w-8 h-8 rounded-xl object-contain bg-risev p-1 shadow-pill"
+                  className="h-5 w-auto object-contain shrink-0"
                 />
-                <span className="font-display font-extrabold text-lg tracking-tight">risev</span>
                 <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-subtle text-ink-secondary">
                   Admin
                 </span>

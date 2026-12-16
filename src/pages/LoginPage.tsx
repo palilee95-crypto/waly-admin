@@ -35,13 +35,10 @@ export const LoginPage: React.FC = () => {
       <div className="max-w-md w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <img
-            src="/risev-logo.png"
+            src="/risev-wordmark.png"
             alt="Risev"
-            className="w-9 h-9 rounded-2xl object-contain bg-risev p-1.5 shadow-pill"
+            className="h-[22px] w-auto object-contain shrink-0"
           />
-          <span className="font-display font-extrabold text-xl tracking-[-0.03em] text-ink">
-            risev<sup className="text-[9px] font-bold text-ink-muted ml-0.5">®</sup>
-          </span>
           <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-paper/90 border border-black/[0.05] text-ink-secondary">
             Admin
           </span>
