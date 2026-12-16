@@ -6,6 +6,7 @@ import {
   Wallet,
   Store,
   QrCode,
+  PlayCircle,
   LifeBuoy,
   Receipt,
   Repeat,
@@ -94,6 +95,14 @@ const STATIC_ITEMS: SearchResult[] = [
     subtitle: 'Batch generator, 29mm sticker PDF, swaps & demo stands',
     path: '/stands',
     icon: <QrCode className="w-4 h-4 text-ink-muted" />,
+  },
+  {
+    id: 'pg-tiktok',
+    group: 'Page',
+    title: 'TikTok Hub',
+    subtitle: 'Profile growth, Top Videos, Comment Leads, Shop P&L & Ads ROAS',
+    path: '/tiktok',
+    icon: <PlayCircle className="w-4 h-4 text-ink-muted" />,
   },
   {
     id: 'pg-support',

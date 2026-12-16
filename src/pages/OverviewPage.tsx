@@ -26,12 +26,19 @@ import {
   Plus,
   Flame,
   Sparkles,
+  PlayCircle,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { appendNonDemoFilter, isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
 import { formatDate, formatMYR } from '../lib/format';
 import { useToast } from '../context/ToastContext';
 import type { GrowthRadarItem } from '../components/WhatsAppFollowUpModal';
+import {
+  computeProfileWindowStats,
+  formatCompactCount,
+  toFiniteNumber,
+} from '../lib/tiktokTypes';
+import type { TikTokOverviewResponse } from '../lib/tiktokTypes';
 
 interface OverviewState {
   loading: boolean;
@@ -43,6 +50,7 @@ interface OverviewState {
   transactions: any[];
   radarCounts: { hot_pro: number; onboarding_rescue: number; silent_churn: number };
   radarTopItems: GrowthRadarItem[];
+  tiktokOverview: TikTokOverviewResponse | null;
 }
 
 export const OverviewPage: React.FC = () => {
@@ -58,6 +66,7 @@ export const OverviewPage: React.FC = () => {
     transactions: [],
     radarCounts: { hot_pro: 0, onboarding_rescue: 0, silent_churn: 0 },
     radarTopItems: [],
+    tiktokOverview: null,
   });
 
   const load = useCallback(async () => {
@@ -68,46 +77,50 @@ export const OverviewPage: React.FC = () => {
       const nonDemoSub = appendNonDemoFilter('', 'merchant.is_demo', hasDemoCol);
       const currentYear = dayjs().year();
 
-      const [merchantsPage, subsList, standsPage, txnsList, pricingRec, radarRes] = await Promise.all([
-        pb
-          .collection('merchants')
-          .getList(1, 6, {
-            filter: nonDemoMerchant,
-            sort: '-created',
-            expand: 'owner',
-            requestKey: null,
-          })
-          .catch(() => ({ totalItems: 0, items: [] })),
-        pb
-          .collection('subscriptions')
-          .getFullList({
-            filter: nonDemoSub,
-            requestKey: null,
-          })
-          .catch(() => []),
-        pb
-          .collection('activation_codes')
-          .getList(1, 1, {
-            filter: 'is_redeemed = false && plan != "affiliate_demo"',
-            requestKey: null,
-          })
-          .catch(() => ({ totalItems: 0 })),
-        pb
-          .collection('company_transactions')
-          .getFullList({
-            filter: `tax_year >= ${currentYear - 1}`,
-            sort: '-txn_date,-created',
-            requestKey: null,
-          })
-          .catch(() => []),
-        pb
-          .collection('pricing_settings')
-          .getOne('pricesettings02', { requestKey: null })
-          .catch(() => null),
-        pb
-          .send('/api/risev/admin/growth/radar', { method: 'GET', requestKey: null })
-          .catch(() => null),
-      ]);
+      const [merchantsPage, subsList, standsPage, txnsList, pricingRec, radarRes, tiktokRes] =
+        await Promise.all([
+          pb
+            .collection('merchants')
+            .getList(1, 6, {
+              filter: nonDemoMerchant,
+              sort: '-created',
+              expand: 'owner',
+              requestKey: null,
+            })
+            .catch(() => ({ totalItems: 0, items: [] })),
+          pb
+            .collection('subscriptions')
+            .getFullList({
+              filter: nonDemoSub,
+              requestKey: null,
+            })
+            .catch(() => []),
+          pb
+            .collection('activation_codes')
+            .getList(1, 1, {
+              filter: 'is_redeemed = false && plan != "affiliate_demo"',
+              requestKey: null,
+            })
+            .catch(() => ({ totalItems: 0 })),
+          pb
+            .collection('company_transactions')
+            .getFullList({
+              filter: `tax_year >= ${currentYear - 1}`,
+              sort: '-txn_date,-created',
+              requestKey: null,
+            })
+            .catch(() => []),
+          pb
+            .collection('pricing_settings')
+            .getOne('pricesettings02', { requestKey: null })
+            .catch(() => null),
+          pb
+            .send('/api/risev/admin/growth/radar', { method: 'GET', requestKey: null })
+            .catch(() => null),
+          pb
+            .send('/api/risev/admin/tiktok/overview', { method: 'GET', requestKey: null })
+            .catch(() => null),
+        ]);
 
       const proMonthlyPrice =
         pricingRec && Number((pricingRec as any).base_price_1m) > 0
@@ -156,6 +169,7 @@ export const OverviewPage: React.FC = () => {
           silent_churn: Number(radarRes?.counts?.silent_churn || 0),
         },
         radarTopItems: Array.isArray(radarRes?.items) ? radarRes.items.slice(0, 4) : [],
+        tiktokOverview: tiktokRes && tiktokRes.ok ? (tiktokRes as TikTokOverviewResponse) : null,
       });
     } catch (err: any) {
       toast.error('Failed to load overview', err?.message);
@@ -658,6 +672,111 @@ export const OverviewPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      {/* Compact TikTok Pulse Bento Strip */}
+      {(() => {
+        const tt = state.tiktokOverview;
+        const prof = tt?.snapshots?.profile?.payload || null;
+        const ads = tt?.snapshots?.ads?.payload || null;
+        const leadsCount = tt?.snapshots?.comments?.payload?.leads?.length || 0;
+        const win = computeProfileWindowStats(prof);
+        const handle = prof?.username
+          ? `@${prof.username.replace(/^@+/, '')}`
+          : tt?.snapshots?.profile?.handle || '@risev.loyalty';
+        return (
+          <section className="editorial-card p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-subtle text-ink flex items-center justify-center shrink-0">
+                  <PlayCircle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-ink">
+                    TikTok Pulse · {handle}
+                  </h2>
+                  <p className="text-xs text-ink-muted">
+                    Organic profile velocity, TikTok Shop ledger &amp; comment leads
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/tiktok')}
+                className="btn-secondary text-xs py-2 px-4 self-start sm:self-auto"
+              >
+                <span>Open TikTok Hub</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() => navigate('/tiktok')}
+                className="rounded-2xl bg-subtle/60 hover:bg-subtle border border-hairline p-4 text-left transition-all"
+              >
+                <p className="text-[11px] font-medium text-ink-muted">Followers</p>
+                <p className="font-display text-lg font-extrabold text-ink num mt-0.5">
+                  {prof ? Number(prof.followers_count || 0).toLocaleString() : '—'}
+                </p>
+                <p className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                  {prof
+                    ? `${win.followerGrowth7d >= 0 ? '+' : ''}${win.followerGrowth7d.toLocaleString()} (7d)`
+                    : 'Not synced'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/tiktok?tab=videos')}
+                className="rounded-2xl bg-subtle/60 hover:bg-subtle border border-hairline p-4 text-left transition-all"
+              >
+                <p className="text-[11px] font-medium text-ink-muted">Video Views (7d)</p>
+                <p className="font-display text-lg font-extrabold text-ink num mt-0.5">
+                  {prof ? formatCompactCount(win.views7d) : '—'}
+                </p>
+                <p className="text-[11px] text-ink-muted mt-0.5">
+                  {prof ? `${formatCompactCount(win.comments7d)} comments (7d)` : 'Sync snapshot'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/tiktok')}
+                className="rounded-2xl bg-subtle/60 hover:bg-subtle border border-hairline p-4 text-left transition-all"
+              >
+                <p className="text-[11px] font-medium text-ink-muted">TikTok Shop Net (YTD)</p>
+                <p className="font-display text-lg font-extrabold text-ink num mt-0.5 truncate">
+                  {tt ? formatMYR(tt.shop_ledger.ytd.net_myr) : '—'}
+                </p>
+                <p className="text-[11px] text-ink-muted mt-0.5 truncate">
+                  {toFiniteNumber(ads?.totals?.roas) > 0
+                    ? `${toFiniteNumber(ads?.totals?.roas).toFixed(2)}x Ads ROAS`
+                    : tt
+                      ? `Gross ${formatMYR(tt.shop_ledger.ytd.shop_gross_myr)}`
+                      : 'Live Finance ledger'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/tiktok?tab=leads')}
+                className="rounded-2xl bg-subtle/60 hover:bg-subtle border border-hairline p-4 text-left transition-all"
+              >
+                <p className="text-[11px] font-medium text-ink-muted">Comment Leads</p>
+                <p className="font-display text-lg font-extrabold text-ink num mt-0.5">
+                  {tt?.snapshots?.comments ? leadsCount.toLocaleString() : '—'}
+                </p>
+                <p className="text-[11px] text-ink-muted mt-0.5">
+                  {tt?.acquisition
+                    ? `${tt.acquisition.real_stores_7d} new stores (7d)`
+                    : 'Buying-intent inbox'}
+                </p>
+              </button>
+            </div>
+          </section>
+        );
+      })()}
     </div>
   );
 };

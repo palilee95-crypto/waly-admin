@@ -9,6 +9,7 @@ import { FinancePage } from './pages/FinancePage';
 import { MerchantsPage } from './pages/MerchantsPage';
 import { StandsPage } from './pages/StandsPage';
 import { SupportToolsPage } from './pages/SupportToolsPage';
+import { TikTokPage } from './pages/TikTokPage';
 
 const AppRoutes: React.FC = () => {
   const { admin, loading } = useAuth();
@@ -44,6 +45,7 @@ const AppRoutes: React.FC = () => {
         <Route path="/finance" element={<FinancePage />} />
         <Route path="/merchants" element={<MerchantsPage />} />
         <Route path="/stands" element={<StandsPage />} />
+        <Route path="/tiktok" element={<TikTokPage />} />
         <Route path="/support" element={<SupportToolsPage />} />
       </Route>
       <Route path="/login" element={<Navigate to="/" replace />} />
