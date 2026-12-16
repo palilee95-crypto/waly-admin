@@ -6,6 +6,7 @@ import {
   Wallet,
   Store,
   QrCode,
+  PlayCircle,
   Headphones,
   Settings,
   Search,
@@ -37,6 +38,7 @@ const NAV_ITEMS = [
   { to: '/finance', label: 'Finance & LHDN', icon: Wallet, end: false },
   { to: '/merchants', label: 'Merchants', icon: Store, end: false },
   { to: '/stands', label: 'Stands & QR', icon: QrCode, end: false },
+  { to: '/tiktok', label: 'TikTok', icon: PlayCircle, end: false },
   { to: '/support', label: 'Support', icon: Headphones, end: false },
 ];
 
