@@ -10,6 +10,7 @@ import {
   ArrowUpRight,
   ChevronRight,
   EyeOff,
+  Zap,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { useToast } from '../context/ToastContext';
@@ -42,6 +43,7 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
   const [hideRecentContacted, setHideRecentContacted] = useState(false);
   const [search, setSearch] = useState('');
   const [activeWhatsAppItem, setActiveWhatsAppItem] = useState<GrowthRadarItem | null>(null);
+  const [activeQueue, setActiveQueue] = useState<GrowthRadarItem[] | null>(null);
 
   const loadRadar = useCallback(async () => {
     setLoading(true);
@@ -108,6 +110,15 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
       );
     });
   }, [data, segmentFilter, hideRecentContacted, search]);
+
+  const queueCandidates = useMemo(() => {
+    return filteredItems.filter((it) => {
+      const digits = String(it.wa_phone || '').replace(/\D/g, '');
+      if (digits.length < 7) return false;
+      if (it.last_outreach_days_ago !== null && it.last_outreach_days_ago <= 7) return false;
+      return true;
+    });
+  }, [filteredItems]);
 
   const counts = data?.counts || {
     total_real_stores: 0,
@@ -234,6 +245,20 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={loading || queueCandidates.length === 0}
+              onClick={() => {
+                setActiveWhatsAppItem(null);
+                setActiveQueue(queueCandidates);
+              }}
+              className="btn-primary text-xs py-2 px-4"
+              title="Start Rapid Outreach Queue (auto-skips contacted in 7d & no-phone stores)"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>Start Outreach Queue ({queueCandidates.length})</span>
+            </button>
+
             <button
               type="button"
               aria-pressed={hideRecentContacted}
@@ -428,7 +453,11 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
 
       <WhatsAppFollowUpModal
         item={activeWhatsAppItem}
-        onClose={() => setActiveWhatsAppItem(null)}
+        queue={activeQueue}
+        onClose={() => {
+          setActiveWhatsAppItem(null);
+          setActiveQueue(null);
+        }}
         onContacted={handleMarkContactedLocal}
       />
     </div>
