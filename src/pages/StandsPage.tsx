@@ -66,6 +66,7 @@ export const StandsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [buildingPdf, setBuildingPdf] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState<{ done: number; total: number } | null>(null);
   const [revoking, setRevoking] = useState(false);
 
   // Inline remark edit
@@ -76,11 +77,12 @@ export const StandsPage: React.FC = () => {
   // Batch generator modal
   const [genOpen, setGenOpen] = useState(false);
   const [genPrefix, setGenPrefix] = useState('RSV');
-  const [genQty, setGenQty] = useState('24');
+  const [genQty, setGenQty] = useState('48');
   const [genQuota, setGenQuota] = useState('500');
   const [genChannel, setGenChannel] = useState('tiktok_shop');
   const [genRemark, setGenRemark] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [genProgress, setGenProgress] = useState<{ done: number; total: number } | null>(null);
   const [lastBatch, setLastBatch] = useState<{ codes: string[]; quota: number } | null>(null);
 
   // Replacement stand swap state
@@ -197,10 +199,12 @@ export const StandsPage: React.FC = () => {
       return;
     }
     setBuildingPdf(true);
+    setPdfProgress({ done: 0, total: codeStrings.length });
     try {
       const bytes = await generateActivationQrSheetPdf({
         codes: codeStrings,
         quota,
+        onProgress: (done, total) => setPdfProgress({ done, total }),
       });
       const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' });
       const fname = `Risev_29mm_QR_Sheet_${codeStrings.length}codes_${dayjs().format('YYYYMMDD')}.pdf`;
@@ -210,30 +214,47 @@ export const StandsPage: React.FC = () => {
       toast.error('Failed to build QR PDF', err?.message);
     } finally {
       setBuildingPdf(false);
+      setPdfProgress(null);
     }
   };
 
   const handleGenerateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    const qty = Math.min(200, Math.max(1, Number(genQty) || 1));
+    const qty = Math.min(528, Math.max(1, Number(genQty) || 1));
     const quota = Math.max(100, Number(genQuota) || 500);
     setGenerating(true);
+    setGenProgress({ done: 0, total: qty });
     const createdCodes: string[] = [];
+    const uniqueSet = new Set<string>();
+    const planned: string[] = [];
+    while (planned.length < qty) {
+      const candidate = generateCodeString(genPrefix);
+      if (!uniqueSet.has(candidate)) {
+        uniqueSet.add(candidate);
+        planned.push(candidate);
+      }
+    }
     try {
-      for (let i = 0; i < qty; i++) {
-        const codeStr = generateCodeString(genPrefix);
-        await pb.collection('activation_codes').create(
-          {
-            code: codeStr,
-            plan: 'stand_bundle',
-            quota,
-            is_redeemed: false,
-            channel: genChannel,
-            remark: genRemark.trim(),
-          },
-          { requestKey: null }
+      const concurrency = 10;
+      for (let i = 0; i < planned.length; i += concurrency) {
+        const chunk = planned.slice(i, i + concurrency);
+        await Promise.all(
+          chunk.map(async (codeStr) => {
+            await pb.collection('activation_codes').create(
+              {
+                code: codeStr,
+                plan: 'stand_bundle',
+                quota,
+                is_redeemed: false,
+                channel: genChannel,
+                remark: genRemark.trim(),
+              },
+              { requestKey: null }
+            );
+            createdCodes.push(codeStr);
+          })
         );
-        createdCodes.push(codeStr);
+        setGenProgress({ done: Math.min(planned.length, i + chunk.length), total: qty });
       }
       await writeAdminAudit({
         action: 'stands_generate_batch',
@@ -248,6 +269,7 @@ export const StandsPage: React.FC = () => {
       toast.error('Batch generation failed', err?.message);
     } finally {
       setGenerating(false);
+      setGenProgress(null);
     }
   };
 
@@ -972,7 +994,11 @@ export const StandsPage: React.FC = () => {
                   className="btn-primary w-full py-3"
                 >
                   {buildingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                  <span>Download 29mm QR Sticker PDF ({lastBatch.codes.length})</span>
+                  <span>
+                    {buildingPdf && pdfProgress
+                      ? `Rendering QR ${pdfProgress.done} / ${pdfProgress.total}…`
+                      : `Download 29mm QR Sticker PDF (${lastBatch.codes.length})`}
+                  </span>
                 </button>
 
                 <button type="button" onClick={() => setGenOpen(false)} className="btn-secondary w-full">
@@ -992,17 +1018,64 @@ export const StandsPage: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-ink-secondary mb-1.5">Quantity</label>
+                    <label className="block text-xs font-semibold text-ink-secondary mb-1.5">
+                      Quantity (max 528)
+                    </label>
                     <input
                       type="number"
                       min={1}
-                      max={200}
+                      max={528}
                       value={genQty}
                       onChange={(e) => setGenQty(e.target.value)}
                       className="editorial-input text-xs num"
                     />
                   </div>
                 </div>
+
+                {/* Full A4 Sheet Presets (48 stickers per 6x8 sheet) */}
+                {(() => {
+                  const n = Math.min(528, Math.max(1, Number(genQty) || 0));
+                  const sheets = Math.ceil(n / 48);
+                  const rem = n % 48;
+                  const emptySlots = rem === 0 ? 0 : 48 - rem;
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { q: 48, label: '48 · 1p' },
+                          { q: 96, label: '96 · 2p' },
+                          { q: 192, label: '192 · 4p' },
+                          { q: 240, label: '240 · 5p' },
+                          { q: 480, label: '480 · 10p' },
+                          { q: 528, label: '528 · 11p' },
+                        ].map((p) => (
+                          <button
+                            key={p.q}
+                            type="button"
+                            aria-pressed={Number(genQty) === p.q}
+                            onClick={() => setGenQty(String(p.q))}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors num ${
+                              Number(genQty) === p.q
+                                ? 'bg-ink text-white border-ink'
+                                : 'bg-canvas text-ink-secondary border-hairline hover:bg-subtle'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                      <p
+                        className={`text-[11px] font-medium ${
+                          emptySlots === 0 ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {emptySlots === 0
+                          ? `${sheets} full A4 sheet${sheets === 1 ? '' : 's'} (48/page · 0 empty slots)`
+                          : `${sheets} A4 sheet${sheets === 1 ? '' : 's'} · ${emptySlots} empty slot${emptySlots === 1 ? '' : 's'} on last page (multiples of 48 fill every sheet)`}
+                      </p>
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -1057,7 +1130,11 @@ export const StandsPage: React.FC = () => {
                     Cancel
                   </button>
                   <button type="submit" disabled={generating} className="btn-primary text-xs">
-                    {generating ? 'Generating…' : `Generate ${genQty || 1} Codes`}
+                    {generating && genProgress
+                      ? `Generating ${genProgress.done} / ${genProgress.total}…`
+                      : generating
+                        ? 'Generating…'
+                        : `Generate ${genQty || 1} Codes`}
                   </button>
                 </div>
               </form>
