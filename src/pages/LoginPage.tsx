@@ -30,22 +30,24 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-canvas flex flex-col justify-between px-4 py-8">
-      {/* Subtle top bar */}
+    <div className="min-h-screen risev-ambient-bg flex flex-col justify-between px-4 py-8">
+      {/* Floating top brand row */}
       <div className="max-w-md w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <img
-            src="/risev-logo.png"
+            src="/risev-wordmark.png"
             alt="Risev"
-            className="w-8 h-8 rounded-xl object-contain bg-risev p-1 shadow-sm"
+            className="h-[22px] w-auto object-contain shrink-0"
           />
-          <span className="font-display font-bold text-sm tracking-tight text-ink">Risev Admin</span>
+          <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-paper/90 border border-black/[0.05] text-ink-secondary">
+            Admin
+          </span>
         </div>
         <span
-          className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
+          className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-3 py-1 rounded-full border bg-paper/90 ${
             env.isStaging
-              ? 'bg-amber-50 text-amber-800 border-amber-200'
-              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              ? 'text-amber-800 border-amber-200'
+              : 'text-emerald-800 border-emerald-200'
           }`}
         >
           <span className={`w-1.5 h-1.5 rounded-full ${env.isStaging ? 'bg-amber-500' : 'bg-emerald-500'}`} />
@@ -53,14 +55,14 @@ export const LoginPage: React.FC = () => {
         </span>
       </div>
 
-      {/* Main editorial card */}
-      <main className="w-full max-w-[420px] mx-auto my-auto py-8">
+      {/* Main Bento Card */}
+      <main className="w-full max-w-[430px] mx-auto my-auto py-8">
         <div className="editorial-card p-7 sm:p-9">
           <div className="mb-7">
-            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-muted mb-2">
+            <span className="inline-flex items-center text-[11px] font-bold uppercase tracking-[0.12em] px-3 py-1 rounded-full bg-risev-soft text-risev-ink mb-3">
               Founder Command &amp; Finance
-            </p>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
+            </span>
+            <h1 className="font-display text-2xl sm:text-[26px] font-extrabold tracking-tight text-ink">
               Sign in to Risev Admin
             </h1>
             <p className="text-sm text-ink-muted mt-1.5 leading-relaxed">
@@ -108,7 +110,7 @@ export const LoginPage: React.FC = () => {
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+              <div className="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-medium text-rose-700">
                 {error}
               </div>
             )}
@@ -120,14 +122,14 @@ export const LoginPage: React.FC = () => {
           </form>
 
           <div className="mt-6 pt-5 border-t border-hairline flex items-center gap-2 text-xs text-ink-muted">
-            <ShieldCheck className="w-4 h-4 text-ink-secondary shrink-0" />
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
             <span className="truncate">Connected to {env.apiUrl}</span>
           </div>
         </div>
       </main>
 
       <footer className="max-w-md w-full mx-auto text-center text-xs text-ink-muted">
-        Risev Operations · Internal Superuser Portal
+        NIXTY DIGITAL · Risev Internal Superuser Portal
       </footer>
     </div>
   );

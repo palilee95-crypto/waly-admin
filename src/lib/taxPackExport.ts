@@ -9,6 +9,8 @@ import {
   getCategoryLabel,
 } from './financeCategories';
 import { downloadBlob, getPbFileUrl, writeAdminAudit } from './format';
+import { loadAdminSettings } from './adminSettings';
+import type { AdminEntitySettings } from './adminSettings';
 
 export interface TaxPackProgress {
   stage: 'workbook' | 'receipts' | 'zipping';
@@ -31,9 +33,16 @@ function getFileExtension(filename: string): string {
 export async function exportLhdnTaxPack(params: {
   taxYear: number;
   transactions: any[];
+  personalRelief?: number;
+  entitySettings?: AdminEntitySettings;
   onProgress?: (progress: TaxPackProgress) => void;
 }): Promise<{ receiptCount: number; failedReceipts: number; filename: string }> {
   const { taxYear, transactions, onProgress } = params;
+  const entity = params.entitySettings || loadAdminSettings();
+  const reliefUsed =
+    typeof params.personalRelief === 'number' && Number.isFinite(params.personalRelief) && params.personalRelief >= 0
+      ? Math.round(params.personalRelief)
+      : entity.defaultPersonalRelief;
   const yearTxns = transactions
     .filter((t) => Number(t.tax_year || String(t.txn_date || '').slice(0, 4)) === taxYear)
     .sort((a, b) => String(a.txn_date || '').localeCompare(String(b.txn_date || '')));
@@ -99,7 +108,7 @@ export async function exportLhdnTaxPack(params: {
   const netProfitAccounting = totalIncome - totalExpenses;
   const adjustedBusinessIncome = Math.max(0, totalIncome - deductibleExpenses);
 
-  const borangB = estimateBorangBTax(adjustedBusinessIncome);
+  const borangB = estimateBorangBTax(adjustedBusinessIncome, reliefUsed);
   const sdnBhd = estimateSdnBhdSmeTax(adjustedBusinessIncome);
 
   // Category breakdown (keyed by deductibility so deductible & non-deductible rows never merge)
@@ -123,8 +132,13 @@ export async function exportLhdnTaxPack(params: {
 
   // ── Sheet 1: Executive P&L Summary ──────────────────────────────────────
   const summaryAoa: Array<Array<string | number>> = [
-    [`RISEV — MALAYSIA LHDN TAX & ACCOUNTING PACK (YA ${taxYear})`],
-    [`Generated`, dayjs().format('DD MMM YYYY HH:mm'), `Records`, yearTxns.length],
+    [`${entity.businessName} (RISEV) — MALAYSIA LHDN TAX & ACCOUNTING PACK (YA ${taxYear})`],
+    [
+      'Entity / SSM / TIN',
+      `${entity.businessName}${entity.ssmNumber ? ` · SSM ${entity.ssmNumber}` : ''}${entity.taxIdTin ? ` · TIN ${entity.taxIdTin}` : ''}`,
+      'Generated',
+      `${dayjs().format('DD MMM YYYY HH:mm')} (${yearTxns.length} records)`,
+    ],
     [],
     ['1. PROFIT & LOSS SUMMARY', 'Amount (MYR)', 'Notes'],
     ['Gross Business Income', Number(totalIncome.toFixed(2)), `${incomeRows.length} income entries`],
@@ -137,7 +151,11 @@ export async function exportLhdnTaxPack(params: {
     ['Total Owner Drawings', Number(totalDraws.toFixed(2)), `${drawRows.length} withdrawals — excluded from P&L`],
     [],
     ['3. ESTIMATED MALAYSIA TAX REFERENCE (ESTIMATE ONLY)', 'Amount (MYR)', 'Notes'],
-    ['Borang B (SSM Enterprise, RM9k Basic Relief)', borangB.estimatedTax, `Effective rate: ${borangB.effectiveRatePct}%`],
+    [
+      `Borang B (SSM Enterprise, RM ${reliefUsed.toLocaleString()} Relief)`,
+      borangB.estimatedTax,
+      `Chargeable: RM ${borangB.chargeableIncome.toLocaleString()} · Effective rate: ${borangB.effectiveRatePct}%`,
+    ],
     ['Form C (Sdn Bhd SME 15%/17% Tier)', sdnBhd.estimatedTax, `Effective rate: ${sdnBhd.effectiveRatePct}%`],
     [],
     ['4. LHDN 7-YEAR RECEIPT AUDIT', 'Count', 'Status'],

@@ -211,25 +211,36 @@ export const SupportToolsPage: React.FC = () => {
     : 0;
 
   return (
-    <div className="space-y-8">
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-ink-muted">
-          Merchant Support &amp; Safety Operations
-        </p>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-ink mt-1">
-          Support Tools &amp; Audit Trail
-        </h1>
-        <p className="text-sm text-ink-muted mt-1">
-          Look up any phone number in seconds, safely reset pre-launch test stores, and inspect audit logs.
-        </p>
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-display text-2xl sm:text-[28px] font-extrabold tracking-tight text-ink">
+            Support &amp; Audit Trail
+          </h1>
+          <span className="inline-flex items-center text-xs font-semibold px-3 py-1 rounded-full bg-paper/90 border border-black/[0.045] text-ink-secondary">
+            Safe Operations
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={loadAuditLogs}
+          disabled={loadingLogs}
+          className="btn-secondary text-xs py-2 px-3.5 self-start sm:self-auto"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loadingLogs ? 'animate-spin' : ''}`} />
+          <span>Refresh Logs</span>
+        </button>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* 2-Column Bento Operations Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* LEFT: Instant Phone / ID Lookup */}
         <section className="lg:col-span-6 editorial-card p-6 space-y-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-subtle border border-hairline flex items-center justify-center">
-              <Phone className="w-4 h-4 text-ink-secondary" />
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-risev-soft flex items-center justify-center shrink-0">
+              <Phone className="w-5 h-5 text-amber-700" />
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-ink">Instant Phone / Store Lookup</h2>
@@ -247,19 +258,19 @@ export const SupportToolsPage: React.FC = () => {
                 value={lookupInput}
                 onChange={(e) => setLookupInput(e.target.value)}
                 placeholder="e.g. 01110209669, +6012…, or store name"
-                className="editorial-input pl-10 text-xs"
+                className="pill-input pl-10 py-2.5 text-xs"
               />
             </div>
-            <button type="submit" disabled={searching} className="btn-dark text-xs px-4">
+            <button type="submit" disabled={searching} className="btn-dark text-xs px-5">
               {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Search'}
             </button>
           </form>
 
           {lookupResult && (
-            <div className="space-y-4 pt-2 border-t border-hairline">
+            <div className="space-y-4 pt-3 border-t border-hairline">
               {/* Merchants */}
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted mb-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-ink-muted mb-2">
                   Stores ({lookupResult.merchants.length})
                 </p>
                 {lookupResult.merchants.length === 0 ? (
@@ -269,7 +280,7 @@ export const SupportToolsPage: React.FC = () => {
                     {lookupResult.merchants.map((m) => (
                       <div
                         key={m.id}
-                        className="rounded-xl bg-canvas border border-hairline px-3.5 py-2.5 flex items-center justify-between gap-2"
+                        className="rounded-2xl bg-subtle/70 border border-hairline px-4 py-3 flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-ink flex items-center gap-1.5">
@@ -282,7 +293,7 @@ export const SupportToolsPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => navigate(`/merchants?open=${encodeURIComponent(m.id)}`)}
-                            className="btn-secondary text-[11px] py-1 px-2.5"
+                            className="btn-secondary text-[11px] py-1.5 px-3"
                           >
                             Inspect <ArrowUpRight className="w-3 h-3" />
                           </button>
@@ -292,7 +303,7 @@ export const SupportToolsPage: React.FC = () => {
                               setResetMerchantId(m.id);
                               handleDryRun(m.id);
                             }}
-                            className="btn-secondary text-[11px] py-1 px-2.5 text-rose-700"
+                            className="btn-secondary text-[11px] py-1.5 px-3 text-rose-600"
                           >
                             Dry-Run Reset
                           </button>
@@ -305,7 +316,7 @@ export const SupportToolsPage: React.FC = () => {
 
               {/* Users */}
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted mb-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-ink-muted mb-2">
                   Users ({lookupResult.users.length})
                 </p>
                 {lookupResult.users.length === 0 ? (
@@ -315,7 +326,7 @@ export const SupportToolsPage: React.FC = () => {
                     {lookupResult.users.map((u) => (
                       <div
                         key={u.id}
-                        className="rounded-xl bg-canvas border border-hairline px-3.5 py-2 flex items-center justify-between gap-2 text-xs"
+                        className="rounded-2xl bg-subtle/70 border border-hairline px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
                       >
                         <div className="min-w-0">
                           <p className="font-semibold text-ink flex items-center gap-1.5">
@@ -324,7 +335,7 @@ export const SupportToolsPage: React.FC = () => {
                           </p>
                           <p className="font-mono text-[11px] text-ink-muted">{u.phone || u.email}</p>
                         </div>
-                        <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full bg-paper border border-hairline text-ink-secondary">
+                        <span className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-paper border border-hairline text-ink-secondary">
                           {u.role || 'customer'}
                         </span>
                       </div>
@@ -336,16 +347,16 @@ export const SupportToolsPage: React.FC = () => {
               {/* Loyalty Cards */}
               {lookupResult.cards.length > 0 && (
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted mb-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-ink-muted mb-2">
                     Customer Loyalty Cards ({lookupResult.cards.length})
                   </p>
                   <div className="space-y-1.5">
                     {lookupResult.cards.map((card) => (
                       <div
                         key={card.id}
-                        className="rounded-xl bg-canvas border border-hairline px-3.5 py-2 flex items-center justify-between text-xs"
+                        className="rounded-2xl bg-subtle/70 border border-hairline px-4 py-2.5 flex items-center justify-between text-xs"
                       >
-                        <span className="font-medium text-ink">
+                        <span className="font-semibold text-ink">
                           {card.expand?.merchant?.name || card.merchant}
                         </span>
                         <span className="font-mono text-ink-secondary num">
@@ -362,9 +373,9 @@ export const SupportToolsPage: React.FC = () => {
 
         {/* RIGHT: Safe Test Store Reset */}
         <section className="lg:col-span-6 editorial-card p-6 space-y-5">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center">
-              <RotateCcw className="w-4 h-4 text-rose-700" />
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-rose-50 flex items-center justify-center shrink-0">
+              <RotateCcw className="w-5 h-5 text-rose-600" />
             </div>
             <div>
               <h2 className="font-display text-base font-bold text-ink">Safe Test Store Reset</h2>
@@ -380,7 +391,7 @@ export const SupportToolsPage: React.FC = () => {
               value={resetMerchantId}
               onChange={(e) => setResetMerchantId(e.target.value)}
               placeholder="Paste Merchant ID (e.g. z9i3elgvhj9vhzq)"
-              className="editorial-input font-mono text-xs flex-1"
+              className="pill-input font-mono py-2.5 flex-1"
             />
             <button
               type="button"
@@ -392,7 +403,7 @@ export const SupportToolsPage: React.FC = () => {
             </button>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-ink-secondary cursor-pointer">
+          <label className="flex items-center gap-2.5 text-xs text-ink-secondary cursor-pointer">
             <input
               type="checkbox"
               checked={deleteOrphanShadow}
@@ -403,17 +414,17 @@ export const SupportToolsPage: React.FC = () => {
           </label>
 
           {dryRunResult && (
-            <div className="rounded-2xl bg-canvas border border-hairline p-4 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="rounded-3xl bg-subtle/70 border border-hairline p-4 space-y-4">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <p className="text-sm font-bold text-ink">{dryRunResult.store_name}</p>
                   <p className="text-[11px] font-mono text-ink-muted">{dryRunResult.merchant_id}</p>
                 </div>
                 <span
-                  className={`text-xs font-semibold px-2.5 py-1 rounded-full num ${
+                  className={`text-xs font-semibold px-3 py-1 rounded-full num ${
                     totalPendingDelete > 0
                       ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                      : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   }`}
                 >
                   {totalPendingDelete} record{totalPendingDelete === 1 ? '' : 's'} to clear
@@ -424,11 +435,11 @@ export const SupportToolsPage: React.FC = () => {
                 {Object.entries(dryRunResult.counts || {}).map(([col, count]) => (
                   <div
                     key={col}
-                    className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-paper border border-hairline"
+                    className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-paper border border-hairline"
                   >
                     <span className="font-mono text-[11px] text-ink-secondary truncate">{col}</span>
                     <span
-                      className={`font-bold num ${Number(count) > 0 ? 'text-rose-700' : 'text-ink-muted'}`}
+                      className={`font-bold num ${Number(count) > 0 ? 'text-rose-600' : 'text-ink-muted'}`}
                     >
                       {Number(count)}
                     </span>
@@ -438,7 +449,7 @@ export const SupportToolsPage: React.FC = () => {
 
               {totalPendingDelete > 0 ? (
                 <div className="pt-3 border-t border-hairline space-y-3">
-                  <div className="flex items-start gap-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-xl p-3">
+                  <div className="flex items-start gap-2 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-2xl p-3">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
                       Type exact store name{' '}
@@ -452,7 +463,7 @@ export const SupportToolsPage: React.FC = () => {
                       value={confirmStoreName}
                       onChange={(e) => setConfirmStoreName(e.target.value)}
                       placeholder={dryRunResult.store_name}
-                      className="editorial-input text-xs flex-1"
+                      className="pill-input flex-1"
                     />
                     <button
                       type="button"
@@ -469,7 +480,7 @@ export const SupportToolsPage: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-2xl p-3">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
                   <span>This store is already completely clean (0 test records).</span>
                 </div>
@@ -481,27 +492,23 @@ export const SupportToolsPage: React.FC = () => {
 
       {/* Admin Audit Logs */}
       <section className="editorial-card overflow-hidden">
-        <div className="px-5 py-4 border-b border-hairline flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-ink-muted" />
+        <div className="px-6 py-4 border-b border-hairline flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-subtle flex items-center justify-center">
+              <Clock className="w-4 h-4 text-ink-secondary" />
+            </div>
             <h2 className="font-display text-base font-bold text-ink">Recent Admin Audit Trail</h2>
           </div>
-          <button
-            type="button"
-            onClick={loadAuditLogs}
-            disabled={loadingLogs}
-            className="btn-ghost text-xs"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingLogs ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
+          <span className="text-xs font-medium text-ink-muted num">
+            Latest {auditLogs.length} events
+          </span>
         </div>
 
         <div className="divide-y divide-hairline">
           {loadingLogs ? (
             <div className="py-10 text-center text-xs text-ink-muted">Loading audit logs…</div>
           ) : auditLogs.length === 0 ? (
-            <div className="py-10 text-center text-xs text-ink-muted">
+            <div className="py-12 text-center text-xs text-ink-muted">
               No admin actions recorded yet. Finance exports, stand swaps, PRO overrides, and store resets
               will appear here.
             </div>
@@ -509,14 +516,14 @@ export const SupportToolsPage: React.FC = () => {
             auditLogs.map((log) => (
               <div
                 key={log.id}
-                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                className="px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-subtle/40 transition-colors"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10px] font-semibold px-2 py-0.5 rounded bg-subtle border border-hairline text-ink-secondary">
+                    <span className="font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-subtle border border-hairline text-ink-secondary">
                       {log.action}
                     </span>
-                    <span className="text-xs font-medium text-ink truncate">{log.summary}</span>
+                    <span className="text-xs font-semibold text-ink truncate">{log.summary}</span>
                   </div>
                   <p className="text-[11px] text-ink-muted mt-0.5">
                     by {log.actor_email || 'superuser'}
