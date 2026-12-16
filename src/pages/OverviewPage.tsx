@@ -24,11 +24,14 @@ import {
   RefreshCw,
   BarChart3,
   Plus,
+  Flame,
+  Sparkles,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { appendNonDemoFilter, isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
 import { formatDate, formatMYR } from '../lib/format';
 import { useToast } from '../context/ToastContext';
+import type { GrowthRadarItem } from '../components/WhatsAppFollowUpModal';
 
 interface OverviewState {
   loading: boolean;
@@ -38,6 +41,8 @@ interface OverviewState {
   availableStands: number;
   recentMerchants: any[];
   transactions: any[];
+  radarCounts: { hot_pro: number; onboarding_rescue: number; silent_churn: number };
+  radarTopItems: GrowthRadarItem[];
 }
 
 export const OverviewPage: React.FC = () => {
@@ -51,6 +56,8 @@ export const OverviewPage: React.FC = () => {
     availableStands: 0,
     recentMerchants: [],
     transactions: [],
+    radarCounts: { hot_pro: 0, onboarding_rescue: 0, silent_churn: 0 },
+    radarTopItems: [],
   });
 
   const load = useCallback(async () => {
@@ -61,7 +68,7 @@ export const OverviewPage: React.FC = () => {
       const nonDemoSub = appendNonDemoFilter('', 'merchant.is_demo', hasDemoCol);
       const currentYear = dayjs().year();
 
-      const [merchantsPage, subsList, standsPage, txnsList, pricingRec] = await Promise.all([
+      const [merchantsPage, subsList, standsPage, txnsList, pricingRec, radarRes] = await Promise.all([
         pb
           .collection('merchants')
           .getList(1, 6, {
@@ -96,6 +103,9 @@ export const OverviewPage: React.FC = () => {
         pb
           .collection('pricing_settings')
           .getOne('pricesettings02', { requestKey: null })
+          .catch(() => null),
+        pb
+          .send('/api/risev/admin/growth/radar', { method: 'GET', requestKey: null })
           .catch(() => null),
       ]);
 
@@ -140,6 +150,12 @@ export const OverviewPage: React.FC = () => {
         availableStands: standsPage.totalItems,
         recentMerchants: realMerchants,
         transactions: txnsList,
+        radarCounts: {
+          hot_pro: Number(radarRes?.counts?.hot_pro || 0),
+          onboarding_rescue: Number(radarRes?.counts?.onboarding_rescue || 0),
+          silent_churn: Number(radarRes?.counts?.silent_churn || 0),
+        },
+        radarTopItems: Array.isArray(radarRes?.items) ? radarRes.items.slice(0, 4) : [],
       });
     } catch (err: any) {
       toast.error('Failed to load overview', err?.message);
@@ -565,6 +581,83 @@ export const OverviewPage: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* Hot PRO Leads & Stuck Stores Bento Strip */}
+      <section className="editorial-card p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-risev-soft flex items-center justify-center shrink-0">
+              <Flame className="w-4 h-4 text-amber-600" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">
+                Growth &amp; PRO Upsell Radar
+              </h2>
+              <p className="text-xs text-ink-muted">
+                {state.radarCounts.hot_pro} Hot PRO lead{state.radarCounts.hot_pro === 1 ? '' : 's'} ·{' '}
+                {state.radarCounts.onboarding_rescue} onboarding rescue ·{' '}
+                {state.radarCounts.silent_churn} silent store{state.radarCounts.silent_churn === 1 ? '' : 's'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/merchants?tab=radar')}
+            className="btn-primary text-xs py-2 px-4 self-start sm:self-auto"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Open Full Radar</span>
+          </button>
+        </div>
+
+        {state.loading ? (
+          <p className="text-xs text-ink-muted py-4">Scanning real stores…</p>
+        ) : state.radarTopItems.length === 0 ? (
+          <p className="text-xs text-ink-muted py-4">
+            No urgent PRO leads or stuck stores detected right now.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            {state.radarTopItems.map((it) => (
+              <button
+                key={it.merchant_id}
+                type="button"
+                onClick={() => navigate('/merchants?tab=radar')}
+                className="rounded-2xl bg-subtle/60 hover:bg-subtle border border-hairline p-4 text-left transition-all flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                      it.segment === 'hot_pro'
+                        ? 'bg-risev-soft text-risev-ink'
+                        : it.segment === 'onboarding_rescue'
+                          ? 'bg-amber-50 text-amber-800'
+                          : 'bg-rose-50 text-rose-700'
+                    }`}
+                  >
+                    {it.segment === 'hot_pro'
+                      ? 'Hot PRO'
+                      : it.segment === 'onboarding_rescue'
+                        ? 'Onboarding'
+                        : 'Silent'}
+                  </span>
+                  <span className="text-[11px] font-bold text-ink num">
+                    {it.is_pro
+                      ? `${it.customers_used.toLocaleString()} · ${it.plan_label}`
+                      : `${it.customers_used}/${it.customer_cap}`}
+                  </span>
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-ink truncate">{it.store_name}</p>
+                  <p className="text-[11px] text-ink-muted truncate mt-0.5">
+                    {it.reasons[0] || (it.is_pro ? it.plan_label : `${it.quota_pct}% quota`)}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
