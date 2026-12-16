@@ -7,12 +7,13 @@
   body,
   #root {
     min-height: 100%;
-    background-color: #faf9f6;
-    color: #111111;
+    background-color: #f6f6f9;
+    color: #141416;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    -webkit-font-smoothing: antialiased;
   }
 
-  /* Subtle editorial scrollbars */
+  /* Soft minimal scrollbars */
   ::-webkit-scrollbar {
     width: 7px;
     height: 7px;
@@ -21,45 +22,77 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: #d6d3d1;
+    background: #d4d4dc;
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #a8a29e;
+    background: #a4a4b0;
   }
 }
 
 @layer components {
+  /* Ambient Risev Yellow corner glows behind the whole workspace */
+  .risev-ambient-bg {
+    background-color: #f6f6f9;
+    background-image:
+      radial-gradient(620px 380px at 100% 0%, rgba(255, 214, 51, 0.22), transparent 68%),
+      radial-gradient(560px 420px at 0% 100%, rgba(255, 208, 20, 0.24), transparent 65%);
+    background-attachment: fixed;
+  }
+
   .editorial-card {
-    @apply bg-paper border border-hairline rounded-2xl shadow-card;
+    @apply bg-paper/95 backdrop-blur-sm border border-black/[0.045] rounded-3xl shadow-card;
+  }
+
+  /* Signature Bento Hero KPI cards matching mockup */
+  .bento-kpi-gold {
+    @apply relative overflow-hidden rounded-3xl border border-amber-200/60 shadow-card transition-all;
+    background: linear-gradient(135deg, #fffdf4 0%, #fff8dc 58%, #ffefad 100%);
+  }
+
+  .bento-kpi-mint {
+    @apply relative overflow-hidden rounded-3xl border border-emerald-200/55 shadow-card transition-all;
+    background: linear-gradient(135deg, #f8fef9 0%, #effcf3 60%, #dcf7e6 100%);
+  }
+
+  .bento-kpi-white {
+    @apply relative overflow-hidden bg-paper/95 border border-black/[0.045] rounded-3xl shadow-card transition-all;
   }
 
   .editorial-input {
-    @apply w-full bg-paper border border-hairline rounded-xl px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/70 transition-colors focus:outline-none focus:border-ink focus:ring-2 focus:ring-ink/5;
+    @apply w-full bg-paper border border-hairline rounded-2xl px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-muted/70 transition-all focus:outline-none focus:border-ink/40 focus:ring-4 focus:ring-risev/25;
+  }
+
+  .pill-input {
+    @apply w-full bg-paper border border-hairline rounded-full px-4 py-2 text-xs text-ink placeholder:text-ink-muted/70 transition-all focus:outline-none focus:border-ink/40 focus:ring-4 focus:ring-risev/25;
   }
 
   .editorial-select {
-    @apply w-full bg-paper border border-hairline rounded-xl px-3 py-2.5 text-sm text-ink transition-colors focus:outline-none focus:border-ink focus:ring-2 focus:ring-ink/5;
+    @apply w-full bg-paper border border-hairline rounded-2xl px-3.5 py-2.5 text-sm text-ink transition-all focus:outline-none focus:border-ink/40 focus:ring-4 focus:ring-risev/25;
+  }
+
+  .pill-select {
+    @apply bg-paper border border-hairline rounded-full px-3.5 py-2 text-xs font-semibold text-ink transition-all focus:outline-none focus:border-ink/40 focus:ring-4 focus:ring-risev/25 shadow-[0_1px_2px_rgba(0,0,0,0.03)];
   }
 
   .btn-primary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-risev hover:bg-risev-hover active:scale-[0.99] text-ink font-semibold text-sm px-4 py-2.5 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-risev hover:bg-risev-hover active:scale-[0.98] text-ink font-semibold text-sm px-4 py-2.5 transition-all shadow-pill disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-dark {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-ink hover:bg-ink/90 active:scale-[0.99] text-white font-semibold text-sm px-4 py-2.5 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-[#1C1D22] hover:bg-black active:scale-[0.98] text-white font-semibold text-sm px-4 py-2.5 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-paper hover:bg-subtle active:scale-[0.99] text-ink font-medium text-sm px-3.5 py-2.5 border border-hairline transition-all disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-paper hover:bg-subtle active:scale-[0.98] text-ink font-semibold text-sm px-4 py-2.5 border border-hairline transition-all shadow-[0_1px_3px_rgba(0,0,0,0.03)] disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-ghost {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl hover:bg-subtle text-ink-secondary hover:text-ink font-medium text-sm px-3 py-2 transition-colors disabled:opacity-50;
+    @apply inline-flex items-center justify-center gap-2 rounded-full hover:bg-subtle text-ink-secondary hover:text-ink font-medium text-sm px-3.5 py-2 transition-colors disabled:opacity-50;
   }
 
   .btn-danger {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.99] text-white font-semibold text-sm px-4 py-2.5 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply inline-flex items-center justify-center gap-2 rounded-full bg-rose-600 hover:bg-rose-700 active:scale-[0.98] text-white font-semibold text-sm px-4 py-2.5 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .num {

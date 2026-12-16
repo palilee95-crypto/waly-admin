@@ -1,233 +1,494 @@
-import React, { useEffect, useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import dayjs from 'dayjs';
 import {
-  LayoutDashboard,
+  LayoutGrid,
   Wallet,
   Store,
   QrCode,
-  LifeBuoy,
+  Headphones,
+  Settings,
   Search,
+  Bell,
+  ChevronDown,
   LogOut,
-  Plus,
+  AlertTriangle,
+  Crown,
+  Package,
+  CheckCircle2,
   Menu,
   X,
+  Plus,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { pb } from '../lib/pocketbase';
+import { appendNonDemoFilter, isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
 import { getEnvInfo } from '../lib/format';
+import {
+  ADMIN_SETTINGS_EVENT,
+  loadAdminSettings,
+} from '../lib/adminSettings';
 import { CommandPalette } from './CommandPalette';
+import { SettingsModal } from './SettingsModal';
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
+  { to: '/', label: 'Dashboard', icon: LayoutGrid, end: true },
   { to: '/finance', label: 'Finance & LHDN', icon: Wallet, end: false },
   { to: '/merchants', label: 'Merchants', icon: Store, end: false },
   { to: '/stands', label: 'Stands & QR', icon: QrCode, end: false },
-  { to: '/support', label: 'Support Tools', icon: LifeBuoy, end: false },
+  { to: '/support', label: 'Support', icon: Headphones, end: false },
 ];
+
+interface AlertItem {
+  id: string;
+  title: string;
+  detail: string;
+  tone: 'amber' | 'rose' | 'blue';
+  to: string;
+  icon: 'receipt' | 'pro' | 'stand';
+}
 
 export const AppShell: React.FC = () => {
   const { admin, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const env = getEnvInfo();
+
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [alertsLoading, setAlertsLoading] = useState(false);
+
+  const bellRef = useRef<HTMLDivElement>(null);
+  const avatarRef = useRef<HTMLDivElement>(null);
+
+  const loadAlerts = useCallback(async () => {
+    setAlertsLoading(true);
+    try {
+      const settings = loadAdminSettings();
+      const currentYear = dayjs().year();
+      const now = dayjs();
+      const in7Days = now.add(7, 'day');
+      const hasDemoCol = await supportsIsDemoFilter();
+      const subFilter = appendNonDemoFilter(
+        '(status = "active" || status = "trialing")',
+        'merchant.is_demo',
+        hasDemoCol
+      );
+
+      const [txns, standsPage, subs] = await Promise.all([
+        pb
+          .collection('company_transactions')
+          .getFullList({
+            filter: `tax_year = ${currentYear} && txn_type = "expense"`,
+            fields: 'id,receipt_file,receipt_status',
+            requestKey: null,
+          })
+          .catch(() => []),
+        pb
+          .collection('activation_codes')
+          .getList(1, 1, {
+            filter: 'is_redeemed = false && plan != "affiliate_demo"',
+            requestKey: null,
+          })
+          .catch(() => ({ totalItems: 999 })),
+        pb
+          .collection('subscriptions')
+          .getFullList({
+            filter: subFilter,
+            expand: 'merchant',
+            fields: 'id,plan,status,current_period_end,is_test,expand.merchant.id,expand.merchant.is_demo,expand.merchant.name',
+            requestKey: null,
+          })
+          .catch(() => []),
+      ]);
+
+      const next: AlertItem[] = [];
+
+      let missingCount = 0;
+      for (const t of txns as any[]) {
+        const files = Array.isArray(t.receipt_file)
+          ? t.receipt_file
+          : t.receipt_file
+            ? [t.receipt_file]
+            : [];
+        if (files.length === 0 && t.receipt_status !== 'not_required' && t.receipt_status !== 'attached') {
+          missingCount += 1;
+        }
+      }
+      if (missingCount > 0) {
+        next.push({
+          id: 'missing-receipts',
+          title: `${missingCount} missing receipt${missingCount === 1 ? '' : 's'} (YA ${currentYear})`,
+          detail: 'Attach proof to keep LHDN 7-year compliance at 100%.',
+          tone: 'amber',
+          to: '/finance?filter=missing',
+          icon: 'receipt',
+        });
+      }
+
+      let expiringCount = 0;
+      for (const s of subs as any[]) {
+        if (s.is_test === true || !s.current_period_end) continue;
+        if (s.plan !== 'pro' && s.plan !== 'business' && s.plan !== 'enterprise') continue;
+        if (s.expand?.merchant && isDemoRecord(s.expand.merchant)) continue;
+        const end = dayjs(s.current_period_end);
+        if (end.isAfter(now) && end.isBefore(in7Days)) {
+          expiringCount += 1;
+        }
+      }
+      if (expiringCount > 0) {
+        next.push({
+          id: 'expiring-pro',
+          title: `${expiringCount} PRO / trial store${expiringCount === 1 ? '' : 's'} expiring soon`,
+          detail: 'Ending within the next 7 days — follow up on renewal.',
+          tone: 'blue',
+          to: '/merchants',
+          icon: 'pro',
+        });
+      }
+
+      if (settings.lowStandThreshold > 0 && standsPage.totalItems < settings.lowStandThreshold) {
+        next.push({
+          id: 'low-stands',
+          title: `Low stand stock (${standsPage.totalItems} available)`,
+          detail: `Below your ${settings.lowStandThreshold}-stand alert threshold. Generate a new A4 sheet.`,
+          tone: 'rose',
+          to: '/stands?action=generate',
+          icon: 'stand',
+        });
+      }
+
+      setAlerts(next);
+    } finally {
+      setAlertsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAlerts();
+  }, [loadAlerts, location.pathname]);
+
+  useEffect(() => {
+    const onSettingsChanged = () => loadAlerts();
+    window.addEventListener(ADMIN_SETTINGS_EVENT, onSettingsChanged);
+    return () => window.removeEventListener(ADMIN_SETTINGS_EVENT, onSettingsChanged);
+  }, [loadAlerts]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setBellOpen(false);
+        setAvatarOpen(false);
+        setMobileMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  useEffect(() => {
+    const onOutsideClick = (e: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+      }
+      if (avatarRef.current && !avatarRef.current.contains(e.target as Node)) {
+        setAvatarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutsideClick);
+    return () => document.removeEventListener('mousedown', onOutsideClick);
+  }, []);
+
+  const initials = (() => {
+    const email = String(admin?.email || '').trim();
+    if (!email) return 'RA';
+    const local = email.split('@')[0] || 'RA';
+    const parts = local.split(/[._-]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return local.slice(0, 2).toUpperCase();
+  })();
+
   return (
-    <div className="min-h-screen bg-canvas text-ink flex flex-col lg:flex-row">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:shrink-0 border-r border-hairline bg-paper/80 backdrop-blur-sm sticky top-0 h-screen">
-        {/* Brand */}
-        <div className="px-5 pt-5 pb-4 flex items-center justify-between">
+    <div className="min-h-screen risev-ambient-bg text-ink flex flex-col">
+      {/* Floating White Top Navbar */}
+      <header className="sticky top-0 z-30 bg-paper/90 backdrop-blur-md border-b border-black/[0.04] shadow-[0_4px_24px_-12px_rgba(20,20,22,0.08)]">
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          {/* Left: Mobile Menu + Risev Brand + Admin Pill */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="/risev-logo.png"
-              alt="Risev"
-              className="w-8 h-8 rounded-xl object-contain bg-risev p-1 shadow-sm shrink-0"
-            />
-            <div className="min-w-0">
-              <p className="font-display font-bold text-sm tracking-tight text-ink leading-none">
-                Risev Admin
-              </p>
-              <p className="text-[11px] text-ink-muted mt-1 leading-none">Command &amp; Finance</p>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden w-9 h-9 rounded-full bg-subtle flex items-center justify-center text-ink-secondary hover:text-ink"
+              aria-label="Open menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="flex items-center gap-2.5 group focus:outline-none"
+            >
+              <img
+                src="/risev-logo.png"
+                alt="Risev"
+                className="w-9 h-9 rounded-2xl object-contain bg-risev p-1.5 shadow-pill shrink-0 group-hover:scale-[1.03] transition-transform"
+              />
+              <span className="font-display font-extrabold text-[21px] tracking-[-0.03em] text-ink leading-none">
+                risev<sup className="text-[9px] font-bold text-ink-muted ml-0.5">®</sup>
+              </span>
+            </button>
+
+            <span
+              title={env.apiUrl}
+              className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border ${
+                env.isStaging
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : 'bg-subtle text-ink-secondary border-black/[0.04]'
+              }`}
+            >
+              {env.isStaging && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />}
+              {env.isStaging ? 'Admin · STG' : 'Admin'}
+            </span>
+          </div>
+
+          {/* Center: Floating Pill Navigation (Desktop) */}
+          <nav
+            className="hidden lg:flex items-center gap-1 p-1 rounded-full bg-subtle/85 border border-black/[0.03]"
+            aria-label="Primary navigation"
+          >
+            {NAV_ITEMS.map(({ to, label, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                className={({ isActive }) =>
+                  `px-4 py-1.5 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap ${
+                    isActive
+                      ? 'bg-risev text-ink shadow-pill'
+                      : 'text-ink-secondary hover:text-ink hover:bg-paper/70'
+                  }`
+                }
+              >
+                {label}
+              </NavLink>
+            ))}
+          </nav>
+
+          {/* Right: Cmd+K Search + Live Notification Bell + Avatar Dropdown */}
+          <div className="flex items-center gap-2">
+            {/* Search Pill */}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="h-9 px-3 rounded-full bg-subtle/85 hover:bg-subtle border border-black/[0.04] flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink transition-colors"
+              aria-label="Quick search"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <kbd className="hidden sm:inline font-mono text-[11px] font-semibold text-ink-muted">
+                ⌘K
+              </kbd>
+            </button>
+
+            {/* Notification Bell Popover */}
+            <div ref={bellRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setBellOpen((prev) => !prev);
+                  setAvatarOpen(false);
+                }}
+                aria-label="Notifications"
+                aria-expanded={bellOpen}
+                className="w-9 h-9 rounded-full bg-subtle/85 hover:bg-subtle border border-black/[0.04] flex items-center justify-center text-ink-secondary hover:text-ink transition-colors relative"
+              >
+                <Bell className="w-4 h-4" />
+                {alerts.length > 0 && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-risev ring-2 ring-paper absolute top-1.5 right-1.5" />
+                )}
+              </button>
+
+              {bellOpen && (
+                <div className="absolute right-0 mt-2.5 w-80 max-w-[calc(100vw-2rem)] bg-paper rounded-3xl shadow-float border border-black/[0.06] overflow-hidden z-50">
+                  <div className="px-4 py-3.5 border-b border-hairline flex items-center justify-between">
+                    <div>
+                      <p className="font-display text-sm font-bold text-ink">Action Alerts</p>
+                      <p className="text-[11px] text-ink-muted">Live LHDN, PRO &amp; stand checks</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={loadAlerts}
+                      disabled={alertsLoading}
+                      aria-label="Refresh alerts"
+                      className="w-7 h-7 rounded-full hover:bg-subtle flex items-center justify-center text-ink-muted hover:text-ink"
+                      title="Refresh alerts"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${alertsLoading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+
+                  <div className="p-2.5 max-h-80 overflow-y-auto">
+                    {alerts.length === 0 ? (
+                      <div className="py-7 text-center px-3">
+                        <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-2">
+                          <CheckCircle2 className="w-5 h-5" />
+                        </div>
+                        <p className="text-xs font-bold text-ink">All clear</p>
+                        <p className="text-[11px] text-ink-muted mt-0.5">
+                          0 missing receipts, healthy stand stock, no urgent renewals.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {alerts.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => {
+                              setBellOpen(false);
+                              navigate(a.to);
+                            }}
+                            className="w-full text-left p-3 rounded-2xl hover:bg-subtle/80 transition-colors flex items-start gap-2.5"
+                          >
+                            <div
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                                a.tone === 'amber'
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : a.tone === 'rose'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-sky-50 text-sky-700'
+                              }`}
+                            >
+                              {a.icon === 'receipt' ? (
+                                <AlertTriangle className="w-4 h-4" />
+                              ) : a.icon === 'pro' ? (
+                                <Crown className="w-4 h-4" />
+                              ) : (
+                                <Package className="w-4 h-4" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-ink">{a.title}</p>
+                              <p className="text-[11px] text-ink-muted mt-0.5 leading-snug">
+                                {a.detail}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Avatar Pill Dropdown */}
+            <div ref={avatarRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setAvatarOpen((prev) => !prev);
+                  setBellOpen(false);
+                }}
+                aria-label="Account menu"
+                aria-expanded={avatarOpen}
+                className="h-9 pl-1 pr-2.5 rounded-full bg-subtle/85 hover:bg-subtle border border-black/[0.04] flex items-center gap-1.5 transition-colors"
+              >
+                <span className="w-7 h-7 rounded-full bg-[#1C1D22] text-white text-[11px] font-bold flex items-center justify-center tracking-wide">
+                  {initials}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-ink-muted" />
+              </button>
+
+              {avatarOpen && (
+                <div className="absolute right-0 mt-2.5 w-60 bg-paper rounded-3xl shadow-float border border-black/[0.06] overflow-hidden z-50 p-2">
+                  <div className="px-3 py-2.5 border-b border-hairline mb-1">
+                    <p className="text-xs font-bold text-ink truncate">
+                      {admin?.email || 'Superuser'}
+                    </p>
+                    <p className="text-[11px] text-ink-muted mt-0.5 flex items-center gap-1.5">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          env.isStaging ? 'bg-amber-500' : 'bg-emerald-500'
+                        }`}
+                      />
+                      {env.isStaging ? 'Staging API' : 'Production Live'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-xs font-semibold text-ink-secondary hover:bg-subtle hover:text-ink transition-colors"
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    Workspace &amp; LHDN Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvatarOpen(false);
+                      logout();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-2xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign out
+                  </button>
+                </div>
+              )}
             </div>
           </div>
-          <span
-            title={env.apiUrl}
-            className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border shrink-0 ${
-              env.isStaging
-                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${env.isStaging ? 'bg-amber-500' : 'bg-emerald-500'}`}
-            />
-            {env.isStaging ? 'STG' : 'PROD'}
-          </span>
-        </div>
-
-        {/* Cmd+K Search Trigger */}
-        <div className="px-4 pb-4">
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-canvas hover:bg-subtle border border-hairline text-xs text-ink-muted transition-colors"
-          >
-            <span className="flex items-center gap-2">
-              <Search className="w-3.5 h-3.5" />
-              <span>Quick jump…</span>
-            </span>
-            <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-ink-muted">
-              ⌘K
-            </kbd>
-          </button>
-        </div>
-
-        {/* Navigation */}
-        <nav className="flex-1 px-3 space-y-1 overflow-y-auto" aria-label="Main navigation">
-          {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              className={({ isActive }) =>
-                `group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                  isActive
-                    ? 'bg-risev-soft text-ink font-semibold shadow-[inset_0_0_0_1px_rgba(255,199,0,0.45)]'
-                    : 'text-ink-secondary hover:bg-subtle hover:text-ink'
-                }`
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      isActive ? 'text-ink' : 'text-ink-muted group-hover:text-ink-secondary'
-                    }`}
-                  />
-                  <span className="truncate">{label}</span>
-                </>
-              )}
-            </NavLink>
-          ))}
-        </nav>
-
-        {/* Primary Quick Capture CTA */}
-        <div className="px-4 py-3">
-          <button
-            type="button"
-            onClick={() => navigate('/finance?new=expense')}
-            className="btn-primary w-full justify-center py-2.5 text-xs"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Snap / Upload Receipt</span>
-          </button>
-        </div>
-
-        {/* Account footer */}
-        <div className="px-4 py-3.5 border-t border-hairline flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-ink truncate">{admin?.email || 'Superuser'}</p>
-            <p className="text-[11px] text-ink-muted truncate">Founder · Superuser</p>
-          </div>
-          <button
-            type="button"
-            onClick={logout}
-            title="Sign out"
-            className="p-2 rounded-xl text-ink-muted hover:text-ink hover:bg-subtle transition-colors shrink-0"
-            aria-label="Sign out"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
-      </aside>
-
-      {/* Mobile Top Header */}
-      <header className="lg:hidden sticky top-0 z-30 bg-paper/95 backdrop-blur border-b border-hairline px-4 h-14 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            className="p-1.5 -ml-1.5 rounded-lg text-ink-secondary hover:bg-subtle"
-            aria-label="Open menu"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <img
-            src="/risev-logo.png"
-            alt="Risev"
-            className="w-7 h-7 rounded-lg object-contain bg-risev p-0.5 shrink-0"
-          />
-          <span className="font-display font-bold text-sm tracking-tight text-ink truncate">
-            Risev Admin
-          </span>
-          <span
-            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
-              env.isStaging
-                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-            }`}
-          >
-            {env.isStaging ? 'STG' : 'PROD'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            className="p-2 rounded-xl bg-canvas border border-hairline text-ink-secondary"
-            aria-label="Search"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/finance?new=expense')}
-            className="inline-flex items-center gap-1 rounded-xl bg-risev text-ink font-semibold text-xs px-3 py-2 shadow-sm"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Receipt</span>
-          </button>
         </div>
       </header>
 
       {/* Mobile Drawer Menu */}
       {mobileMenuOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-50 bg-ink/40 backdrop-blur-[2px] flex"
+          className="lg:hidden fixed inset-0 z-50 bg-ink/35 backdrop-blur-[3px] flex"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setMobileMenuOpen(false);
           }}
         >
-          <div className="w-72 max-w-[82vw] bg-paper h-full flex flex-col shadow-float">
-            <div className="px-5 h-14 border-b border-hairline flex items-center justify-between">
-              <div className="flex items-center gap-2">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation menu"
+            className="w-72 max-w-[84vw] bg-paper h-full flex flex-col shadow-float rounded-r-3xl"
+          >
+            <div className="px-5 h-16 border-b border-hairline flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
                 <img
                   src="/risev-logo.png"
                   alt="Risev"
-                  className="w-7 h-7 rounded-lg object-contain bg-risev p-0.5"
+                  className="w-8 h-8 rounded-xl object-contain bg-risev p-1 shadow-pill"
                 />
-                <span className="font-display font-bold text-sm">Risev Admin</span>
+                <span className="font-display font-extrabold text-lg tracking-tight">risev</span>
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-subtle text-ink-secondary">
+                  Admin
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="p-1.5 rounded-lg text-ink-muted hover:text-ink"
+                className="w-8 h-8 rounded-full bg-subtle flex items-center justify-center text-ink-muted hover:text-ink"
+                aria-label="Close menu"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
+
             <nav className="flex-1 p-3 space-y-1">
               {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
                 <NavLink
@@ -236,8 +497,10 @@ export const AppShell: React.FC = () => {
                   end={end}
                   onClick={() => setMobileMenuOpen(false)}
                   className={({ isActive }) =>
-                    `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium ${
-                      isActive ? 'bg-risev-soft text-ink font-semibold' : 'text-ink-secondary'
+                    `flex items-center gap-3 px-4 py-2.5 rounded-full text-sm font-semibold transition-all ${
+                      isActive
+                        ? 'bg-risev text-ink shadow-pill'
+                        : 'text-ink-secondary hover:bg-subtle hover:text-ink'
                     }`
                   }
                 >
@@ -246,53 +509,82 @@ export const AppShell: React.FC = () => {
                 </NavLink>
               ))}
             </nav>
-            <div className="p-4 border-t border-hairline flex items-center justify-between">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-ink truncate">{admin?.email}</p>
-                <p className="text-[11px] text-ink-muted truncate">{env.apiUrl}</p>
-              </div>
+
+            <div className="px-4 py-3 space-y-2 border-t border-hairline">
               <button
                 type="button"
-                onClick={logout}
-                className="p-2 rounded-xl text-ink-muted hover:text-ink hover:bg-subtle"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  navigate('/finance?new=expense');
+                }}
+                className="btn-primary w-full text-xs py-2.5"
               >
-                <LogOut className="w-4 h-4" />
+                <Plus className="w-4 h-4" />
+                Upload Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setSettingsOpen(true);
+                }}
+                className="btn-secondary w-full text-xs py-2"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                Workspace Settings
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Main Content Area */}
-      <main className="flex-1 min-w-0 pb-20 lg:pb-10">
-        <div className="max-w-[1320px] mx-auto px-4 sm:px-6 lg:px-10 py-6 lg:py-8">
-          <Outlet />
-        </div>
-      </main>
+      {/* Workspace Body: Floating Left Icon Rail + Main Canvas */}
+      <div className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 sm:py-7 flex items-start gap-6">
+        {/* Floating Left Icon Rail (Desktop) */}
+        <aside
+          aria-label="Quick module rail"
+          className="hidden lg:flex flex-col items-center gap-2 sticky top-[88px] shrink-0 bg-paper/95 backdrop-blur-sm border border-black/[0.045] rounded-[28px] p-2 shadow-rail"
+        >
+          {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              title={label}
+              aria-label={label}
+              className={({ isActive }) =>
+                `w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
+                  isActive
+                    ? 'bg-risev text-ink shadow-pill'
+                    : 'text-ink-secondary hover:bg-subtle hover:text-ink'
+                }`
+              }
+            >
+              <Icon className="w-[19px] h-[19px]" strokeWidth={2} />
+            </NavLink>
+          ))}
 
-      {/* Mobile Bottom Tab Bar */}
-      <nav
-        aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-paper/95 backdrop-blur border-t border-hairline px-2 py-1.5 grid grid-cols-5 gap-1"
-      >
-        {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            className={({ isActive }) =>
-              `flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
-                isActive ? 'text-ink font-semibold bg-risev-soft' : 'text-ink-muted'
-              }`
-            }
+          <div className="w-6 h-px bg-hairline my-1" />
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            title="Workspace & LHDN Settings"
+            aria-label="Workspace & LHDN Settings"
+            className="w-11 h-11 rounded-2xl flex items-center justify-center text-ink-secondary hover:bg-subtle hover:text-ink transition-all"
           >
-            <Icon className="w-4 h-4" />
-            <span className="truncate max-w-full px-1">{label.split(' ')[0]}</span>
-          </NavLink>
-        ))}
-      </nav>
+            <Settings className="w-[19px] h-[19px]" strokeWidth={2} />
+          </button>
+        </aside>
+
+        {/* Main Workspace Canvas */}
+        <main className="flex-1 min-w-0">
+          <Outlet />
+        </main>
+      </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 };

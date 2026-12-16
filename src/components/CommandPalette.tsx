@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
-import { appendNonDemoFilter, supportsIsDemoFilter } from '../lib/demoFilter';
+import { appendNonDemoFilter, isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -149,7 +149,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
           pb
             .collection('activation_codes')
             .getList(1, 4, {
-              filter: pb.filter('code ~ {:code} || remark ~ {:q}', { code: q.toUpperCase(), q }),
+              filter: pb.filter(
+                '(code ~ {:code} || remark ~ {:q}) && plan != "affiliate_demo" && code !~ "RSVD-"',
+                { code: q.toUpperCase(), q }
+              ),
               sort: '-created',
               expand: 'redeemed_by',
               requestKey: null,
@@ -160,7 +163,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
         if (cancelled) return;
 
         const mapped: SearchResult[] = [];
-        for (const m of merchantsRes.items as any[]) {
+        for (const m of (merchantsRes.items as any[]).filter((item) => !isDemoRecord(item))) {
           mapped.push({
             id: `m-${m.id}`,
             group: 'Merchant',
@@ -241,7 +244,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="w-full max-w-xl bg-paper border border-hairline rounded-2xl shadow-float overflow-hidden"
+        className="w-full max-w-xl bg-paper border border-black/[0.06] rounded-[28px] shadow-float overflow-hidden"
         onKeyDown={handleKeyDown}
       >
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-hairline">
@@ -263,10 +266,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose })
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle"
+            className="w-7 h-7 rounded-full bg-subtle hover:bg-hairline flex items-center justify-center text-ink-secondary"
             aria-label="Close command palette"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
 

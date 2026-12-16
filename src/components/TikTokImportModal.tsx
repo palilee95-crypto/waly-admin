@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Upload, CheckCircle2, FileSpreadsheet, Loader2 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { parseTikTokWorkbookBuffer } from '../lib/tiktokCsvImport';
@@ -27,6 +27,15 @@ export const TikTokImportModal: React.FC<TikTokImportModalProps> = ({
   const [parsed, setParsed] = useState<TikTokParseResult | null>(null);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !importing) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, importing, onClose]);
 
   if (!open) return null;
 
@@ -116,10 +125,17 @@ export const TikTokImportModal: React.FC<TikTokImportModalProps> = ({
         if (e.target === e.currentTarget && !importing) onClose();
       }}
     >
-      <div className="w-full max-w-2xl bg-paper border border-hairline rounded-2xl shadow-float overflow-hidden flex flex-col max-h-[85vh]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="tiktok-import-title"
+        className="w-full max-w-2xl bg-paper border border-black/[0.06] rounded-[28px] shadow-float overflow-hidden flex flex-col max-h-[85vh]"
+      >
         <div className="px-6 py-4 border-b border-hairline flex items-center justify-between">
           <div>
-            <h2 className="font-display text-lg font-bold text-ink">Import TikTok Shop Orders / Settlements</h2>
+            <h2 id="tiktok-import-title" className="font-display text-lg font-bold text-ink">
+              Import TikTok Shop Orders / Settlements
+            </h2>
             <p className="text-xs text-ink-muted mt-0.5">
               Upload your Seller Center CSV or XLSX export — duplicate Order IDs are skipped automatically.
             </p>
@@ -128,7 +144,8 @@ export const TikTokImportModal: React.FC<TikTokImportModalProps> = ({
             type="button"
             onClick={onClose}
             disabled={importing}
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle"
+            aria-label="Close TikTok import modal"
+            className="w-8 h-8 rounded-full bg-subtle hover:bg-hairline flex items-center justify-center text-ink-secondary"
           >
             <X className="w-4 h-4" />
           </button>
