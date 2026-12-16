@@ -63,7 +63,7 @@ const QUICK_HINTS: Record<GrowthSegment, string[]> = {
   ],
   onboarding_rescue: [
     'Ask if physical stand arrived safely',
-    'Offer 2-min guide to setup first setem reward',
+    'Offer 2-min guide to setup first stamp reward',
     'Offer quick WhatsApp call if stuck',
   ],
   silent_churn: [
