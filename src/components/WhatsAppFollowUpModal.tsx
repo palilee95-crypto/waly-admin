@@ -82,7 +82,9 @@ function getQuickHints(item: GrowthRadarItem): string[] {
     ];
   }
   return [
-    'Ask if stand QR or NFC has any issue',
+    item.stand_count > 0
+      ? 'Ask if stand QR or NFC has any issue'
+      : 'Ask if account, QR, or app has any issue',
     'Ask if new staff need quick refresher',
     'Share new POS & Table Ordering updates',
   ];
