@@ -10,6 +10,8 @@ import {
   MessageCircle,
   Loader2,
   Phone,
+  SkipForward,
+  Zap,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { useToast } from '../context/ToastContext';
@@ -49,40 +51,73 @@ export interface GrowthRadarItem {
   outreach_count: number;
 }
 
+interface PrefetchedDraft {
+  draft: string;
+  source: 'ai' | 'fallback';
+  model: string;
+}
+
 interface WhatsAppFollowUpModalProps {
   item: GrowthRadarItem | null;
+  queue?: GrowthRadarItem[] | null;
   onClose: () => void;
   onContacted: (merchantId: string) => void;
 }
 
-const QUICK_HINTS: Record<GrowthSegment, string[]> = {
-  hot_pro: [
-    'Mention Risev PRO RM 97/bln unlimited',
-    'Mention +250 quota top-up RM 59',
-    'Offer 14-day free PRO trial to test',
-  ],
-  onboarding_rescue: [
-    'Ask if physical stand arrived safely',
-    'Offer 2-min guide to setup first stamp reward',
-    'Offer quick WhatsApp call if stuck',
-  ],
-  silent_churn: [
+function getQuickHints(item: GrowthRadarItem): string[] {
+  if (item.segment === 'hot_pro') {
+    return [
+      'Mention Risev PRO RM 97/bln unlimited',
+      'Mention +250 quota top-up RM 59',
+      'Offer 14-day free PRO trial to test',
+    ];
+  }
+  if (item.segment === 'onboarding_rescue') {
+    return [
+      item.stand_count > 0
+        ? 'Ask if physical stand setup is smooth'
+        : 'Ask if account & QR setup is smooth',
+      'Offer 2-min guide to setup first stamp reward',
+      'Offer quick WhatsApp call if stuck',
+    ];
+  }
+  return [
     'Ask if stand QR or NFC has any issue',
     'Ask if new staff need quick refresher',
     'Share new POS & Table Ordering updates',
-  ],
-};
+  ];
+}
 
 function stripExclamations(text: string): string {
   return String(text || '').replace(/[!！]+/g, '.');
 }
 
+function cacheKey(target: GrowthRadarItem): string {
+  return `${target.merchant_id}:${target.segment}`;
+}
+
 export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
   item,
+  queue,
   onClose,
   onContacted,
 }) => {
   const toast = useToast();
+
+  const isQueueMode = Boolean(queue && queue.length > 0);
+  const [queueIdx, setQueueIdx] = useState(0);
+  const [sentCount, setSentCount] = useState(0);
+  const [skippedCount, setSkippedCount] = useState(0);
+
+  const currentItem: GrowthRadarItem | null = isQueueMode
+    ? (queue && queue[queueIdx]) || null
+    : item;
+  const nextItem: GrowthRadarItem | null = isQueueMode
+    ? (queue && queue[queueIdx + 1]) || null
+    : null;
+  const isQueueComplete = Boolean(isQueueMode && queue && queueIdx >= queue.length);
+  const isOpen = Boolean(item || (queue && queue.length > 0));
+
   const [draft, setDraft] = useState('');
   const [customNote, setCustomNote] = useState('');
   const [loadingDraft, setLoadingDraft] = useState(false);
@@ -90,13 +125,31 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
     source: '',
     model: '',
   });
+  const [nextPrefetchState, setNextPrefetchState] = useState<'idle' | 'loading' | 'ready'>('idle');
   const [copied, setCopied] = useState(false);
   const [loggingOutreach, setLoggingOutreach] = useState(false);
   const [markedDone, setMarkedDone] = useState(false);
 
+  const sessionSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
-  const loggingRef = useRef(false);
+  const pendingLogsRef = useRef(0);
   const markedDoneRef = useRef(false);
+  const nextItemKeyRef = useRef('');
+  const prefetchCacheRef = useRef<Map<string, PrefetchedDraft>>(new Map());
+  const prefetchInFlightRef = useRef<Map<string, Promise<PrefetchedDraft>>>(new Map());
+
+  nextItemKeyRef.current = nextItem ? cacheKey(nextItem) : '';
+
+  // Reset queue state whenever a new queue session opens/closes
+  useEffect(() => {
+    sessionSeqRef.current += 1;
+    prefetchCacheRef.current.clear();
+    prefetchInFlightRef.current.clear();
+    setQueueIdx(0);
+    setSentCount(0);
+    setSkippedCount(0);
+    setNextPrefetchState('idle');
+  }, [queue]);
 
   const generateDraft = useCallback(
     async (target: GrowthRadarItem, noteOverride?: string) => {
@@ -114,11 +167,11 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
           requestKey: null,
         });
         if (seq !== requestSeqRef.current) return;
-        setDraft(stripExclamations(res?.draft || ''));
-        setDraftMeta({
-          source: res?.source === 'ai' ? 'ai' : 'fallback',
-          model: String(res?.model || ''),
-        });
+        const cleaned = stripExclamations(res?.draft || '');
+        const source: 'ai' | 'fallback' = res?.source === 'ai' ? 'ai' : 'fallback';
+        const model = String(res?.model || '');
+        setDraft(cleaned);
+        setDraftMeta({ source, model });
       } catch (err: any) {
         if (seq !== requestSeqRef.current) return;
         toast.error('Could not generate draft', err?.response?.message || err?.message);
@@ -129,35 +182,183 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
     [customNote, toast]
   );
 
+  // Load current item (0ms cache hit, or await in-flight prefetch without duplicate POST!)
   useEffect(() => {
-    requestSeqRef.current += 1;
-    loggingRef.current = false;
+    const seq = ++requestSeqRef.current;
     markedDoneRef.current = false;
-    if (!item) return;
-    setDraft('');
+
+    if (!currentItem) return;
+
     setCustomNote('');
     setCopied(false);
     setMarkedDone(false);
-    setDraftMeta({ source: '', model: '' });
-    generateDraft(item, '');
+
+    const key = cacheKey(currentItem);
+    const cached = prefetchCacheRef.current.get(key);
+    if (cached) {
+      setDraft(cached.draft);
+      setDraftMeta({ source: cached.source, model: cached.model });
+      setLoadingDraft(false);
+    } else {
+      const inFlight = prefetchInFlightRef.current.get(key);
+      if (inFlight) {
+        setDraft('');
+        setDraftMeta({ source: '', model: '' });
+        setLoadingDraft(true);
+        inFlight
+          .then((result) => {
+            if (seq !== requestSeqRef.current) return;
+            setDraft(result.draft);
+            setDraftMeta({ source: result.source, model: result.model });
+            setLoadingDraft(false);
+          })
+          .catch(() => {
+            if (seq !== requestSeqRef.current) return;
+            generateDraft(currentItem, '');
+          });
+      } else {
+        setDraft('');
+        setDraftMeta({ source: '', model: '' });
+        generateDraft(currentItem, '');
+      }
+    }
+
     return () => {
       requestSeqRef.current += 1;
     };
-  }, [item]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentItem]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Background 1-ahead DeepSeek prefetch while the founder reviews currentItem
+  useEffect(() => {
+    if (!isQueueMode || !nextItem) {
+      setNextPrefetchState('idle');
+      return;
+    }
+    const key = cacheKey(nextItem);
+    if (prefetchCacheRef.current.has(key)) {
+      setNextPrefetchState('ready');
+      return;
+    }
+    if (prefetchInFlightRef.current.has(key)) {
+      setNextPrefetchState('loading');
+      return;
+    }
+    if (loadingDraft) {
+      setNextPrefetchState('idle');
+      return;
+    }
+
+    const activeSession = sessionSeqRef.current;
+    setNextPrefetchState('loading');
+
+    const promise: Promise<PrefetchedDraft> = pb
+      .send('/api/risev/admin/growth/draft-whatsapp', {
+        method: 'POST',
+        body: {
+          merchant_id: nextItem.merchant_id,
+          segment: nextItem.segment,
+          custom_note: '',
+        },
+        requestKey: null,
+      })
+      .then((res: any) => {
+        const result: PrefetchedDraft = {
+          draft: stripExclamations(res?.draft || ''),
+          source: res?.source === 'ai' ? 'ai' : 'fallback',
+          model: String(res?.model || ''),
+        };
+        if (activeSession === sessionSeqRef.current) {
+          prefetchCacheRef.current.set(key, result);
+          if (nextItemKeyRef.current === key) {
+            setNextPrefetchState('ready');
+          }
+        }
+        return result;
+      });
+
+    prefetchInFlightRef.current.set(key, promise);
+
+    promise
+      .catch(() => {
+        if (activeSession === sessionSeqRef.current && nextItemKeyRef.current === key) {
+          setNextPrefetchState('idle');
+        }
+      })
+      .finally(() => {
+        if (prefetchInFlightRef.current.get(key) === promise) {
+          prefetchInFlightRef.current.delete(key);
+        }
+      });
+  }, [isQueueMode, nextItem, loadingDraft]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !loggingOutreach) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [item, loggingOutreach, onClose]);
+  }, [isOpen, loggingOutreach, onClose]);
 
-  if (!item) return null;
+  if (!isOpen) return null;
+
+  // Queue Complete Celebratory Screen
+  if (isQueueComplete && queue) {
+    return (
+      <div
+        className="fixed inset-0 z-[80] bg-ink/35 backdrop-blur-[3px] flex items-center justify-center p-4"
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget && !loggingOutreach) onClose();
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="wa-queue-complete-title"
+          className="w-full max-w-md bg-paper border border-black/[0.06] rounded-[28px] shadow-float p-7 text-center space-y-5"
+        >
+          <div className="w-14 h-14 rounded-3xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-7 h-7" />
+          </div>
+          <div>
+            <h2 id="wa-queue-complete-title" className="font-display text-xl font-extrabold text-ink">
+              Outreach Queue Complete
+            </h2>
+            <p className="text-sm text-ink-muted mt-1">
+              You worked through all {queue.length} merchant{queue.length === 1 ? '' : 's'} in this batch.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-2xl bg-emerald-50/80 border border-emerald-200/70 p-3.5">
+              <p className="text-[11px] font-semibold text-emerald-800">Contacted</p>
+              <p className="font-display text-2xl font-extrabold text-emerald-700 num mt-0.5">
+                {sentCount}
+              </p>
+            </div>
+            <div className="rounded-2xl bg-subtle border border-hairline p-3.5">
+              <p className="text-[11px] font-semibold text-ink-muted">Skipped</p>
+              <p className="font-display text-2xl font-extrabold text-ink num mt-0.5">
+                {skippedCount}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={loggingOutreach}
+            onClick={onClose}
+            className="btn-primary w-full py-2.5 text-xs"
+          >
+            {loggingOutreach ? 'Saving final log…' : 'Back to Growth Radar'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentItem) return null;
 
   const cleanDraft = stripExclamations(draft).trim();
-  const cleanWaDigits = String(item.wa_phone || '').replace(/\D/g, '');
+  const cleanWaDigits = String(currentItem.wa_phone || '').replace(/\D/g, '');
   const waUrl =
     cleanWaDigits.length >= 7
       ? `https://wa.me/${cleanWaDigits}?text=${encodeURIComponent(cleanDraft)}`
@@ -176,39 +377,71 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
     }
   };
 
-  const handleLogOutreach = async () => {
-    if (loggingRef.current || markedDoneRef.current) return;
-    loggingRef.current = true;
+  const logOutreachForTarget = async (
+    target: GrowthRadarItem,
+    previewText: string,
+    advanceQueue: boolean
+  ) => {
+    if (markedDoneRef.current) return;
+    markedDoneRef.current = true;
+    pendingLogsRef.current += 1;
     setLoggingOutreach(true);
+
+    // Advance queue immediately for 0ms UX, but only mark parent contacted once server POST succeeds
+    if (advanceQueue && isQueueMode) {
+      setSentCount((c) => c + 1);
+      setQueueIdx((idx) => idx + 1);
+    }
+
     try {
       await pb.send('/api/risev/admin/growth/log-outreach', {
         method: 'POST',
         body: {
-          merchant_id: item.merchant_id,
-          segment: item.segment,
+          merchant_id: target.merchant_id,
+          segment: target.segment,
           channel: 'whatsapp',
-          message_preview: cleanDraft.slice(0, 220),
+          message_preview: previewText.slice(0, 220),
         },
         requestKey: null,
       });
-      markedDoneRef.current = true;
-      setMarkedDone(true);
-      onContacted(item.merchant_id);
-      toast.success(`Marked ${item.store_name} as contacted`);
+      onContacted(target.merchant_id);
+      if (!advanceQueue) {
+        setMarkedDone(true);
+        toast.success(`Marked ${target.store_name} as contacted`);
+      }
     } catch (err: any) {
-      toast.error('Could not log outreach', err?.response?.message || err?.message);
+      if (advanceQueue && isQueueMode) {
+        setSentCount((c) => Math.max(0, c - 1));
+      } else {
+        markedDoneRef.current = false;
+      }
+      toast.error(
+        `Could not log outreach for ${target.store_name}`,
+        err?.response?.message || err?.message
+      );
     } finally {
-      loggingRef.current = false;
-      setLoggingOutreach(false);
+      pendingLogsRef.current = Math.max(0, pendingLogsRef.current - 1);
+      setLoggingOutreach(pendingLogsRef.current > 0);
     }
   };
 
+  const handleSkip = () => {
+    if (!isQueueMode || !queue || markedDoneRef.current || queueIdx >= queue.length) return;
+    markedDoneRef.current = true;
+    setSkippedCount((c) => c + 1);
+    setQueueIdx((idx) => idx + 1);
+  };
+
   const segmentLabel =
-    item.segment === 'hot_pro'
+    currentItem.segment === 'hot_pro'
       ? 'Hot PRO Lead'
-      : item.segment === 'onboarding_rescue'
+      : currentItem.segment === 'onboarding_rescue'
         ? 'Onboarding Rescue'
         : 'Silent / Churning';
+
+  const queueTotal = queue?.length || 0;
+  const progressPct = queueTotal > 0 ? Math.round(((queueIdx + 1) / queueTotal) * 100) : 0;
+  const quickHints = getQuickHints(currentItem);
 
   return (
     <div
@@ -223,6 +456,42 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
         aria-labelledby="wa-followup-title"
         className="w-full max-w-xl bg-paper border border-black/[0.06] rounded-[28px] shadow-float overflow-hidden max-h-[92vh] flex flex-col"
       >
+        {/* Rapid Queue Progress Bar */}
+        {isQueueMode && queue && (
+          <div className="px-6 py-3 bg-[#FFFDF2] border-b border-amber-200/60 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-bold text-ink">
+                <Zap className="w-3.5 h-3.5 text-amber-600" />
+                <span className="num">
+                  Rapid Queue · {queueIdx + 1} of {queueTotal}
+                </span>
+                <span className="font-medium text-ink-muted num">
+                  ({sentCount} sent · {skippedCount} skipped)
+                </span>
+              </div>
+              {nextItem && (
+                <span className="text-[11px] font-semibold text-ink-secondary">
+                  {nextPrefetchState === 'ready' ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <Sparkles className="w-3 h-3" /> Next ready
+                    </span>
+                  ) : nextPrefetchState === 'loading' ? (
+                    <span className="inline-flex items-center gap-1 text-ink-muted">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Prefetching next…
+                    </span>
+                  ) : null}
+                </span>
+              )}
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-amber-100 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-risev transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Header */}
         <div className="px-6 py-5 border-b border-hairline flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -232,7 +501,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 id="wa-followup-title" className="font-display text-base font-bold text-ink truncate">
-                  {item.store_name}
+                  {currentItem.store_name}
                 </h2>
                 <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-risev-soft text-risev-ink">
                   {segmentLabel}
@@ -240,9 +509,9 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
               </div>
               <p className="text-xs text-ink-muted mt-0.5 flex items-center gap-1.5 truncate">
                 <Phone className="w-3 h-3 shrink-0" />
-                <span>{item.owner_name || 'Store Owner'}</span>
+                <span>{currentItem.owner_name || 'Store Owner'}</span>
                 <span>·</span>
-                <span className="font-mono">{item.owner_phone || 'No phone on file'}</span>
+                <span className="font-mono">{currentItem.owner_phone || 'No phone on file'}</span>
               </p>
             </div>
           </div>
@@ -263,22 +532,34 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
           {/* Live Store Context Chips */}
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="px-3 py-1 rounded-full bg-subtle border border-hairline font-semibold text-ink num">
-              {item.is_pro
-                ? `${item.customers_used.toLocaleString()} customers (${item.plan_label})`
-                : `${item.customers_used}/${item.customer_cap} customers (${item.quota_pct}%)`}
+              {currentItem.is_pro
+                ? `${currentItem.customers_used.toLocaleString()} customers (${currentItem.plan_label})`
+                : `${currentItem.customers_used}/${currentItem.customer_cap} customers (${currentItem.quota_pct}%)`}
             </span>
             <span className="px-3 py-1 rounded-full bg-subtle border border-hairline font-semibold text-ink-secondary num">
-              {item.txns_7d} scans (7d) · {item.total_txns} total
+              {currentItem.txns_7d} scans (7d) · {currentItem.total_txns} total
             </span>
-            {item.bookings_month > 0 && (
+            <span
+              className={`px-3 py-1 rounded-full border font-semibold ${
+                currentItem.stand_count > 0
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
+                  : 'bg-subtle text-ink-muted border-hairline'
+              }`}
+            >
+              {currentItem.stand_count > 0
+                ? `${currentItem.stand_count} stand${currentItem.stand_count === 1 ? '' : 's'} redeemed`
+                : 'Online signup · No stand'}
+            </span>
+            {currentItem.bookings_month > 0 && (
               <span className="px-3 py-1 rounded-full bg-subtle border border-hairline font-semibold text-ink-secondary num">
-                {item.is_pro
-                  ? `${item.bookings_month} bookings/mo (Unlimited)`
-                  : `${item.bookings_month}/${item.booking_cap} bookings/mo`}
+                {currentItem.is_pro
+                  ? `${currentItem.bookings_month} bookings/mo (Unlimited)`
+                  : `${currentItem.bookings_month}/${currentItem.booking_cap} bookings/mo`}
               </span>
             )}
             <span className="px-3 py-1 rounded-full bg-subtle border border-hairline font-medium text-ink-muted capitalize">
-              {item.category || 'general'} · {item.active_rewards} reward{item.active_rewards === 1 ? '' : 's'}
+              {currentItem.category || 'general'} · {currentItem.active_rewards} reward
+              {currentItem.active_rewards === 1 ? '' : 's'}
             </span>
           </div>
 
@@ -288,7 +569,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
               Optional angle for DeepSeek (click a chip or type your own)
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {QUICK_HINTS[item.segment].map((hint) => (
+              {quickHints.map((hint) => (
                 <button
                   key={hint}
                   type="button"
@@ -296,7 +577,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
                   disabled={loadingDraft}
                   onClick={() => {
                     setCustomNote(hint);
-                    generateDraft(item, hint);
+                    generateDraft(currentItem, hint);
                   }}
                   className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
                     customNote === hint
@@ -317,7 +598,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    generateDraft(item, customNote);
+                    generateDraft(currentItem, customNote);
                   }
                 }}
                 placeholder="e.g. Offer free onboarding call tomorrow afternoon…"
@@ -327,7 +608,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
               <button
                 type="button"
                 disabled={loadingDraft}
-                onClick={() => generateDraft(item, customNote)}
+                onClick={() => generateDraft(currentItem, customNote)}
                 className="btn-secondary text-xs py-2 px-3.5 shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingDraft ? 'animate-spin' : ''}`} />
@@ -373,19 +654,30 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
 
         {/* Footer Actions */}
         <div className="px-6 py-4 border-t border-hairline bg-canvas/50 flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={loadingDraft || loggingOutreach || markedDone}
-            onClick={handleLogOutreach}
-            className="btn-secondary text-xs py-2 px-3.5"
-          >
-            {loggingOutreach ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <CheckCircle2 className={`w-3.5 h-3.5 ${markedDone ? 'text-emerald-600' : ''}`} />
-            )}
-            <span>{markedDone ? 'Marked Contacted' : 'Mark Contacted'}</span>
-          </button>
+          {isQueueMode ? (
+            <button
+              type="button"
+              onClick={handleSkip}
+              className="btn-secondary text-xs py-2 px-3.5"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              <span>Skip</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={loadingDraft || loggingOutreach || markedDone}
+              onClick={() => logOutreachForTarget(currentItem, cleanDraft, false)}
+              className="btn-secondary text-xs py-2 px-3.5"
+            >
+              {loggingOutreach ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className={`w-3.5 h-3.5 ${markedDone ? 'text-emerald-600' : ''}`} />
+              )}
+              <span>{markedDone ? 'Marked Contacted' : 'Mark Contacted'}</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-2">
             <button
@@ -405,17 +697,17 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => {
-                    handleLogOutreach();
+                    logOutreachForTarget(currentItem, cleanDraft, isQueueMode);
                   }}
                   className="btn-primary text-xs py-2 px-4"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open WhatsApp</span>
+                  <span>{isQueueMode ? 'Open WhatsApp & Next' : 'Open WhatsApp'}</span>
                 </a>
               ) : (
                 <button type="button" disabled className="btn-primary text-xs py-2 px-4">
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open WhatsApp</span>
+                  <span>{isQueueMode ? 'Open WhatsApp & Next' : 'Open WhatsApp'}</span>
                 </button>
               )
             ) : (
