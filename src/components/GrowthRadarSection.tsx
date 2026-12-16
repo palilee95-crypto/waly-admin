@@ -174,7 +174,7 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
             <p className="font-display text-[22px] sm:text-2xl font-extrabold text-ink num mt-0.5 leading-tight">
               {loading ? '—' : counts.onboarding_rescue}
             </p>
-            <p className="text-[11px] text-ink-muted mt-0.5 truncate">3–21d joined · ≤2 scans</p>
+            <p className="text-[11px] text-ink-muted mt-0.5 truncate">3–45d joined · ≤2 scans</p>
           </div>
         </button>
 
@@ -192,7 +192,7 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
             <p className="font-display text-[22px] sm:text-2xl font-extrabold text-ink num mt-0.5 leading-tight">
               {loading ? '—' : counts.silent_churn}
             </p>
-            <p className="text-[11px] text-ink-muted mt-0.5 truncate">10+ custs · 14d+ quiet</p>
+            <p className="text-[11px] text-ink-muted mt-0.5 truncate">3+ custs/scans · 14d+ quiet</p>
           </div>
         </button>
 
