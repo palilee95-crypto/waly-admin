@@ -23,6 +23,7 @@ import {
 } from '../lib/financeCategories';
 import type { ReceiptStatus, TxnType } from '../lib/financeCategories';
 import { getPbFileUrl, sanitizeAmountInput, writeAdminAudit } from '../lib/format';
+import { convertImageFilesToPdfFile } from '../lib/receiptPhotoPdf';
 import { useToast } from '../context/ToastContext';
 
 interface TransactionDrawerProps {
@@ -112,16 +113,24 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
   const [activePreviewIdx, setActivePreviewIdx] = useState<number>(0);
   const [zoomed, setZoomed] = useState<boolean>(false);
   const [dragging, setDragging] = useState<boolean>(false);
+  const sessionIdRef = useRef<number>(0);
 
   // Action states
   const [saving, setSaving] = useState<boolean>(false);
   const [scanningOcr, setScanningOcr] = useState<boolean>(false);
+  const [convertingPdf, setConvertingPdf] = useState<boolean>(false);
+  const [autoConvertPdf, setAutoConvertPdf] = useState<boolean>(true);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
 
-  // Reset form when drawer opens / record changes
+  // Reset form when drawer opens / closes / record changes
   useEffect(() => {
-    if (!open) return;
+    sessionIdRef.current += 1;
+    if (!open) {
+      setScanningOcr(false);
+      setConvertingPdf(false);
+      return;
+    }
     setConfirmDelete(false);
     setZoomed(false);
     setActivePreviewIdx(0);
@@ -158,6 +167,7 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
       setNotes(record.notes || '');
       setOcrConfidence(Number(record.ocr_confidence || 0));
       setOcrRaw(record.ocr_raw || null);
+      setAutoConvertPdf(true);
     } else {
       const cats = getCategoriesForType(defaultType);
       const firstCat = cats[0];
@@ -179,6 +189,7 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
       setNotes('');
       setOcrConfidence(0);
       setOcrRaw(null);
+      setAutoConvertPdf(true);
     }
   }, [open, record, defaultType, accounts]);
 
@@ -279,6 +290,17 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
   }, [existingFiles, pendingFiles, record, fileToken]);
 
   const activePreview = previewItems[activePreviewIdx] || previewItems[0] || null;
+  const imagePreviewItems = useMemo(
+    () => previewItems.filter((item) => !item.isPdf),
+    [previewItems]
+  );
+  const pendingImageItems = useMemo(
+    () =>
+      pendingFiles.filter(
+        (p) => !(p.file.type === 'application/pdf' || p.file.name.toLowerCase().endsWith('.pdf'))
+      ),
+    [pendingFiles]
+  );
 
   const addFiles = (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList || []);
@@ -339,14 +361,23 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
       toast.info('AI OCR supports receipt photos (JPG / PNG / WEBP)');
       return;
     }
+    if (scanningOcr || convertingPdf || saving) return;
 
+    const session = sessionIdRef.current;
     setScanningOcr(true);
     try {
       let dataUrl = '';
       if (activePreview.kind === 'pending' && activePreview.file) {
         dataUrl = await fileToResizedDataUrl(activePreview.file);
       } else {
-        const resp = await fetch(activePreview.url);
+        const freshToken = record?.id
+          ? await pb.files.getToken({ requestKey: null }).catch(() => fileToken)
+          : fileToken;
+        const fetchUrl =
+          record?.id && freshToken
+            ? getPbFileUrl(record, activePreview.name, { token: freshToken })
+            : activePreview.url;
+        const resp = await fetch(fetchUrl);
         if (!resp.ok) throw new Error(`Could not load stored receipt (HTTP ${resp.status})`);
         const blob = await resp.blob();
         const file = new File([blob], activePreview.name, { type: blob.type || 'image/jpeg' });
@@ -358,6 +389,8 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
         body: { data_url: dataUrl, filename: activePreview.name },
         requestKey: null,
       });
+
+      if (sessionIdRef.current !== session) return;
 
       if (!res?.ok || !res?.extracted) {
         throw new Error(res?.message || res?.error || 'OCR could not extract fields');
@@ -401,15 +434,111 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
           : `Filled ${ex.vendor_or_payer || 'receipt'} (${Math.round(Number(ex.confidence || 0.8) * 100)}% confidence)`
       );
     } catch (err: any) {
+      if (sessionIdRef.current !== session) return;
       const msg = err?.response?.message || err?.response?.error || err?.message || 'AI OCR failed';
       toast.error('AI OCR unavailable', msg);
     } finally {
-      setScanningOcr(false);
+      if (sessionIdRef.current === session) setScanningOcr(false);
+    }
+  };
+
+  const handleConvertPhotosToPdf = async () => {
+    if (imagePreviewItems.length === 0) {
+      toast.info('No receipt photo to convert');
+      return;
+    }
+    if (convertingPdf || scanningOcr || saving) return;
+
+    const session = sessionIdRef.current;
+    setConvertingPdf(true);
+    try {
+      const hasExistingImages = imagePreviewItems.some((item) => item.kind === 'existing');
+      const freshToken =
+        hasExistingImages && record?.id
+          ? await pb.files.getToken({ requestKey: null })
+          : fileToken;
+
+      const filesToConvert: File[] = [];
+      const existingNamesToReplace: string[] = [];
+      const convertedPendingUrls = new Set<string>();
+
+      for (const item of imagePreviewItems) {
+        if (item.kind === 'pending' && item.file) {
+          filesToConvert.push(item.file);
+          convertedPendingUrls.add(item.url);
+        } else {
+          const fetchUrl =
+            record?.id && freshToken
+              ? getPbFileUrl(record, item.name, { token: freshToken })
+              : item.url;
+          const resp = await fetch(fetchUrl);
+          if (!resp.ok) throw new Error(`Could not load ${item.name} (HTTP ${resp.status})`);
+          const blob = await resp.blob();
+          filesToConvert.push(
+            new File([blob], item.name, { type: blob.type || 'image/jpeg' })
+          );
+          existingNamesToReplace.push(item.name);
+        }
+      }
+
+      const pdfFile = await convertImageFilesToPdfFile(filesToConvert, {
+        companyName: 'NIXTY DIGITAL',
+        txnDate,
+        vendorOrPayer,
+        amountMyr,
+        invoiceNumber,
+        coaCode: coaCode.trim() || CATEGORY_BY_ID[category]?.coaCode || '',
+      });
+
+      // Abort cleanly if drawer closed or switched records while conversion ran
+      if (sessionIdRef.current !== session) return;
+
+      const pdfUrl = URL.createObjectURL(pdfFile);
+      const remainingExistingCount = existingFiles.filter(
+        (fname) => !existingNamesToReplace.includes(fname)
+      ).length;
+
+      // Revoke only the exact pending image URLs that were converted (outside state updater)
+      const currentPending = pendingFilesRef.current;
+      const keptPending = currentPending.filter((p) => !convertedPendingUrls.has(p.previewUrl));
+      const revokedPending = currentPending.filter((p) => convertedPendingUrls.has(p.previewUrl));
+      for (const p of revokedPending) {
+        URL.revokeObjectURL(p.previewUrl);
+      }
+
+      if (existingNamesToReplace.length > 0) {
+        setExistingFiles((prev) =>
+          prev.filter((fname) => !existingNamesToReplace.includes(fname))
+        );
+        setRemovedFiles((prev) => [
+          ...prev,
+          ...existingNamesToReplace.filter((fname) => !prev.includes(fname)),
+        ]);
+      }
+
+      const nextPending = [...keptPending, { file: pdfFile, previewUrl: pdfUrl }];
+      setPendingFiles(nextPending);
+      setActivePreviewIdx(remainingExistingCount + nextPending.length - 1);
+      setZoomed(false);
+      setReceiptStatus('attached');
+
+      toast.success(
+        filesToConvert.length > 1
+          ? `Combined ${filesToConvert.length} photos into 1 A4 PDF`
+          : 'Converted receipt photo to A4 PDF',
+        pdfFile.name
+      );
+    } catch (err: any) {
+      if (sessionIdRef.current !== session) return;
+      toast.error('PDF conversion failed', err?.message || 'Could not convert receipt image.');
+    } finally {
+      if (sessionIdRef.current === session) setConvertingPdf(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || convertingPdf || scanningOcr || deleting) return;
     const numericAmt = Number(amountMyr);
     if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
       toast.error('Enter a valid amount in MYR');
@@ -472,8 +601,30 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
       for (const removed of removedFiles) {
         formData.append('receipt_file-', removed);
       }
-      for (const p of pendingFiles) {
-        formData.append('receipt_file', p.file);
+
+      let filesToUpload: File[] = pendingFiles.map((p) => p.file);
+      if (autoConvertPdf && pendingImageItems.length > 0) {
+        const keptPendingPdfs = pendingFiles
+          .filter(
+            (p) => p.file.type === 'application/pdf' || p.file.name.toLowerCase().endsWith('.pdf')
+          )
+          .map((p) => p.file);
+        const generatedPdf = await convertImageFilesToPdfFile(
+          pendingImageItems.map((p) => p.file),
+          {
+            companyName: 'NIXTY DIGITAL',
+            txnDate,
+            vendorOrPayer: vendorOrPayer.trim(),
+            amountMyr: numericAmt.toFixed(2),
+            invoiceNumber: invoiceNumber.trim(),
+            coaCode: coaCode.trim() || CATEGORY_BY_ID[category]?.coaCode || '',
+          }
+        );
+        filesToUpload = [...keptPendingPdfs, generatedPdf];
+      }
+
+      for (const f of filesToUpload) {
+        formData.append('receipt_file', f);
       }
 
       if (isEdit && record?.id) {
@@ -588,7 +739,8 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
                   <button
                     type="button"
                     onClick={removeActiveAttachment}
-                    className="p-1.5 rounded-lg bg-paper border border-hairline text-rose-600 hover:bg-rose-50"
+                    disabled={convertingPdf || saving}
+                    className="p-1.5 rounded-lg bg-paper border border-hairline text-rose-600 hover:bg-rose-50 disabled:opacity-40"
                     title="Remove this file"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -607,6 +759,7 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragging(false);
+                if (convertingPdf || saving) return;
                 addFiles(e.dataTransfer.files);
               }}
               className={`relative rounded-2xl border-2 border-dashed transition-colors overflow-hidden flex flex-col items-center justify-center min-h-[280px] lg:min-h-[360px] ${
@@ -707,7 +860,7 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={previewItems.length >= 3}
+                disabled={previewItems.length >= 3 || convertingPdf || saving}
                 className="btn-secondary text-xs py-2.5"
               >
                 <Upload className="w-3.5 h-3.5" />
@@ -716,7 +869,7 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => cameraInputRef.current?.click()}
-                disabled={previewItems.length >= 3}
+                disabled={previewItems.length >= 3 || convertingPdf || saving}
                 className="btn-secondary text-xs py-2.5"
               >
                 <Camera className="w-3.5 h-3.5" />
@@ -724,23 +877,70 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
               </button>
             </div>
 
-            {/* AI OCR Button */}
-            {activePreview && !activePreview.isPdf && (
+            {/* AI OCR & Photo-to-PDF Actions */}
+            {(activePreview && !activePreview.isPdf) || imagePreviewItems.length > 0 ? (
               <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleRunOcr}
-                  disabled={scanningOcr || ocrConfigured === false}
-                  className="btn-dark w-full text-xs py-2.5"
-                >
-                  {scanningOcr ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5 text-risev" />
-                  )}
-                  <span>{scanningOcr ? 'Reading receipt with AI…' : 'Auto-Read Receipt (AI OCR)'}</span>
-                </button>
-                {ocrConfigured === false && (
+                {activePreview && !activePreview.isPdf && (
+                  <button
+                    type="button"
+                    onClick={handleRunOcr}
+                    disabled={scanningOcr || convertingPdf || saving || ocrConfigured === false}
+                    className="btn-dark w-full text-xs py-2.5"
+                  >
+                    {scanningOcr ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-risev" />
+                    )}
+                    <span>{scanningOcr ? 'Reading receipt with AI…' : 'Auto-Read Receipt (AI OCR)'}</span>
+                  </button>
+                )}
+
+                {imagePreviewItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleConvertPhotosToPdf}
+                    disabled={convertingPdf || scanningOcr || saving}
+                    className="btn-secondary w-full text-xs py-2.5"
+                  >
+                    {convertingPdf ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5 text-ink" />
+                    )}
+                    <span>
+                      {convertingPdf
+                        ? 'Building A4 PDF…'
+                        : imagePreviewItems.length > 1
+                          ? `Combine ${imagePreviewItems.length} Photos into 1 PDF`
+                          : 'Convert Photo to PDF Now'}
+                    </span>
+                  </button>
+                )}
+
+                {pendingImageItems.length > 0 && (
+                  <label
+                    className={`flex items-start gap-2.5 rounded-xl bg-paper border border-hairline px-3 py-2.5 select-none ${
+                      convertingPdf || saving ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoConvertPdf}
+                      disabled={convertingPdf || saving}
+                      onChange={(e) => setAutoConvertPdf(e.target.checked)}
+                      className="mt-0.5 rounded border-hairline-strong accent-ink"
+                    />
+                    <span className="text-[11.5px] leading-snug text-ink-secondary">
+                      <span className="font-semibold text-ink block">
+                        Auto-convert photo{pendingImageItems.length > 1 ? 's' : ''} to A4 PDF on Save
+                      </span>
+                      Run AI OCR first, then Save archives {pendingImageItems.length > 1 ? 'them as 1 stamped' : 'it as a stamped'} LHDN PDF automatically.
+                    </span>
+                  </label>
+                )}
+
+                {ocrConfigured === false && activePreview && !activePreview.isPdf && (
                   <p className="text-[11px] text-ink-muted leading-relaxed flex items-start gap-1.5">
                     <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
                     <span>
@@ -749,14 +949,15 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
                     </span>
                   </p>
                 )}
-                {ocrConfidence > 0 && (
-                  <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800 flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      AI extracted ({Math.round(ocrConfidence * 100)}% confidence) — verify amounts before saving.
-                    </span>
-                  </div>
-                )}
+              </div>
+            ) : null}
+
+            {ocrConfidence > 0 && (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-800 flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  AI extracted ({Math.round(ocrConfidence * 100)}% confidence) — verify amounts before saving.
+                </span>
               </div>
             )}
           </div>
@@ -1084,10 +1285,10 @@ export const TransactionDrawer: React.FC<TransactionDrawerProps> = ({
             <button
               type="submit"
               form="txn-vault-form"
-              disabled={saving}
+              disabled={saving || convertingPdf || scanningOcr || deleting}
               className="btn-primary text-xs px-5"
             >
-              {saving ? 'Saving…' : isEdit ? 'Save Changes' : 'Save to Vault'}
+              {saving ? 'Saving…' : convertingPdf ? 'Building PDF…' : isEdit ? 'Save Changes' : 'Save to Vault'}
             </button>
           </div>
         </div>
