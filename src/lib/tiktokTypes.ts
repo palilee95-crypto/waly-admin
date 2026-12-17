@@ -52,6 +52,26 @@ export interface TikTokCampaignItem {
   cpa_myr?: number;
 }
 
+export interface TikTokVideoSalesItem {
+  item_id: string;
+  title: string;
+  campaign_id?: string;
+  campaign_name?: string;
+  status?: string;
+  orders: number;
+  gmv_myr: number;
+  spend_myr: number;
+  roas: number;
+  cpa_myr?: number;
+  impressions?: number;
+  clicks?: number;
+  ctr_pct?: number;
+  cvr_pct?: number;
+  share_url?: string;
+}
+
+export type VideoSalesPerformanceTag = 'winner' | 'leak' | 'steady';
+
 export interface TikTokAdsPayload {
   advertiser_id?: string;
   advertiser_name?: string;
@@ -67,6 +87,10 @@ export interface TikTokAdsPayload {
     cpa_myr?: number;
   };
   campaigns?: TikTokCampaignItem[];
+  video_sales_today?: TikTokVideoSalesItem[];
+  video_sales_7d?: TikTokVideoSalesItem[];
+  video_sales_30d?: TikTokVideoSalesItem[];
+  video_sales_campaign_name?: string;
 }
 
 export type CommentLeadIntent = 'pricing_pm' | 'order_shop' | 'store_fit' | 'general';
@@ -192,7 +216,8 @@ export function sanitizeTikTokUrl(rawUrl: string | undefined, videoId?: string, 
       // fall through to safe canonical link
     }
   }
-  const cleanId = String(videoId || '').replace(/[^0-9]/g, '');
+  const rawId = String(videoId || '').trim();
+  const cleanId = /^\d+$/.test(rawId) ? rawId : '';
   const cleanHandle = String(handle || 'risev.loyalty').replace(/^@+/, '').replace(/[^a-zA-Z0-9._]/g, '');
   if (cleanId && cleanHandle) {
     return `https://www.tiktok.com/@${cleanHandle}/video/${cleanId}`;
@@ -229,5 +254,129 @@ export function computeProfileWindowStats(profile: TikTokProfilePayload | null |
     comments7d,
     shares7d,
     followerGrowth7d,
+  };
+}
+
+export function getVideoSalesRoas(
+  item: TikTokVideoSalesItem | null | undefined
+): number {
+  if (!item) return 0;
+  const explicit = toFiniteNumber(item.roas);
+  if (explicit > 0) return explicit;
+  const spend = toFiniteNumber(item.spend_myr);
+  return spend > 0 ? toFiniteNumber(item.gmv_myr) / spend : 0;
+}
+
+export function isShopProductCardItem(itemId: string | undefined | null): boolean {
+  const clean = String(itemId || '').trim();
+  return clean === '-1' || clean === '' || !/^\d+$/.test(clean);
+}
+
+export function getVideoSalesTitle(
+  item: TikTokVideoSalesItem | null | undefined
+): string {
+  const trimmed = String(item?.title || '').trim();
+  if (trimmed) return trimmed;
+  if (isShopProductCardItem(item?.item_id)) {
+    return 'TikTok Shop Product Card / Shop Tab';
+  }
+  return `Video #${String(item?.item_id || '').trim()}`;
+}
+
+/**
+ * Classifies a GMV Max creative's commercial efficiency:
+ * - 'winner': strong multi-order ROAS (>= 6x) or high-ticket standout (>= 10x & RM 100+ GMV)
+ * - 'leak': meaningful spend with zero sales (RM 15+) or heavy spend (RM 30+) below 2.5x ROAS
+ * - 'steady': normal delivering / learning creatives
+ */
+export function classifyVideoSalesPerformance(
+  item: TikTokVideoSalesItem | null | undefined
+): VideoSalesPerformanceTag {
+  if (!item) return 'steady';
+  const orders = toFiniteNumber(item.orders);
+  const gmv = toFiniteNumber(item.gmv_myr);
+  const spend = toFiniteNumber(item.spend_myr);
+  const roas = getVideoSalesRoas(item);
+
+  if (orders === 0 && spend >= 15) return 'leak';
+  if (spend >= 30 && roas < 2.5) return 'leak';
+  if (orders >= 2 && roas >= 6) return 'winner';
+  if (orders >= 1 && roas >= 10 && gmv >= 100) return 'winner';
+  return 'steady';
+}
+
+export function summarizeVideoSalesWindow(
+  items: TikTokVideoSalesItem[] | null | undefined
+) {
+  const list = Array.isArray(items)
+    ? items.filter((it): it is TikTokVideoSalesItem => Boolean(it && typeof it === 'object'))
+    : [];
+
+  let totalOrders = 0;
+  let totalGmv = 0;
+  let totalSpend = 0;
+  let winnersCount = 0;
+  let leaksCount = 0;
+  let topWinner: TikTokVideoSalesItem | null = null;
+  let topLeak: TikTokVideoSalesItem | null = null;
+
+  for (const item of list) {
+    const orders = toFiniteNumber(item.orders);
+    const gmv = toFiniteNumber(item.gmv_myr);
+    const spend = toFiniteNumber(item.spend_myr);
+    totalOrders += orders;
+    totalGmv += gmv;
+    totalSpend += spend;
+
+    const tag = classifyVideoSalesPerformance(item);
+    if (tag === 'winner') {
+      winnersCount += 1;
+      if (
+        !topWinner ||
+        gmv > toFiniteNumber(topWinner.gmv_myr) ||
+        (gmv === toFiniteNumber(topWinner.gmv_myr) && orders > toFiniteNumber(topWinner.orders))
+      ) {
+        topWinner = item;
+      }
+    } else if (tag === 'leak') {
+      leaksCount += 1;
+      if (!topLeak || spend > toFiniteNumber(topLeak.spend_myr)) {
+        topLeak = item;
+      }
+    }
+  }
+
+  // Fallback top converter if there are healthy orders but none crossed the strict winner threshold.
+  // Never crown a 'leak' creative as Top Converter.
+  if (!topWinner) {
+    for (const item of list) {
+      if (classifyVideoSalesPerformance(item) === 'leak') continue;
+      const orders = toFiniteNumber(item.orders);
+      if (orders <= 0) continue;
+      const gmv = toFiniteNumber(item.gmv_myr);
+      if (
+        !topWinner ||
+        gmv > toFiniteNumber(topWinner.gmv_myr) ||
+        (gmv === toFiniteNumber(topWinner.gmv_myr) && orders > toFiniteNumber(topWinner.orders))
+      ) {
+        topWinner = item;
+      }
+    }
+  }
+
+  const blendedRoas = totalSpend > 0 ? totalGmv / totalSpend : 0;
+  const blendedCpa = totalOrders > 0 ? totalSpend / totalOrders : 0;
+
+  return {
+    count: list.length,
+    totalOrders,
+    totalGmv,
+    totalSpend,
+    blendedRoas,
+    blendedCpa,
+    winnersCount,
+    leaksCount,
+    topWinner,
+    topLeak,
   };
 }

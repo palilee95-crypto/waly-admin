@@ -29,16 +29,24 @@ import {
   Clock,
   TrendingUp,
   Megaphone,
+  Award,
+  AlertTriangle,
+  Film,
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { formatDate, formatMYR } from '../lib/format';
 import { useToast } from '../context/ToastContext';
 import { TikTokImportModal } from '../components/TikTokImportModal';
 import {
+  classifyVideoSalesPerformance,
   computeProfileWindowStats,
   formatCompactCount,
   formatTikTokTimestamp,
+  getVideoSalesRoas,
+  getVideoSalesTitle,
+  isShopProductCardItem,
   sanitizeTikTokUrl,
+  summarizeVideoSalesWindow,
   toFiniteNumber,
 } from '../lib/tiktokTypes';
 import type {
@@ -46,11 +54,15 @@ import type {
   TikTokCommentLead,
   TikTokOverviewResponse,
   TikTokVideoItem,
+  TikTokVideoSalesItem,
 } from '../lib/tiktokTypes';
 
-type SubTab = 'overview' | 'videos' | 'leads';
+type SubTab = 'overview' | 'video_sales' | 'videos' | 'leads';
 type ChartMetric = 'views' | 'followers' | 'engagement';
 type VideoSort = 'views' | 'comments' | 'shares' | 'favorites' | 'watch_rate' | 'newest';
+type VideoSalesWindow = 'today' | '7d' | '30d';
+type VideoSalesFilter = 'all' | 'winner' | 'leak';
+type VideoSalesSort = 'gmv' | 'orders' | 'roas' | 'spend';
 
 const INTENT_META: Record<
   CommentLeadIntent,
@@ -93,7 +105,7 @@ export const TikTokPage: React.FC = () => {
 
   const initialTab = ((): SubTab => {
     const t = searchParams.get('tab');
-    if (t === 'videos' || t === 'leads') return t;
+    if (t === 'video_sales' || t === 'videos' || t === 'leads') return t;
     return 'overview';
   })();
 
@@ -103,6 +115,12 @@ export const TikTokPage: React.FC = () => {
 
   // Overview chart state
   const [chartMetric, setChartMetric] = useState<ChartMetric>('views');
+
+  // Video Sales attribution state
+  const [salesWindow, setSalesWindow] = useState<VideoSalesWindow>('7d');
+  const [salesFilter, setSalesFilter] = useState<VideoSalesFilter>('all');
+  const [salesSort, setSalesSort] = useState<VideoSalesSort>('gmv');
+  const [salesSearch, setSalesSearch] = useState('');
 
   // Top Videos state
   const [videoSearch, setVideoSearch] = useState('');
@@ -119,7 +137,7 @@ export const TikTokPage: React.FC = () => {
 
   useEffect(() => {
     const t = searchParams.get('tab');
-    setTab(t === 'videos' || t === 'leads' ? t : 'overview');
+    setTab(t === 'video_sales' || t === 'videos' || t === 'leads' ? t : 'overview');
   }, [searchParams]);
 
   const handleTabChange = (next: SubTab) => {
@@ -270,6 +288,107 @@ export const TikTokPage: React.FC = () => {
   const adsTotals = ads?.totals;
   const campaigns = Array.isArray(ads?.campaigns) ? ads!.campaigns : [];
 
+  const videoSalesToday = useMemo<TikTokVideoSalesItem[]>(
+    () =>
+      Array.isArray(ads?.video_sales_today)
+        ? ads!.video_sales_today!.filter(
+            (it): it is TikTokVideoSalesItem => Boolean(it && typeof it === 'object')
+          )
+        : [],
+    [ads?.video_sales_today]
+  );
+  const videoSales7d = useMemo<TikTokVideoSalesItem[]>(
+    () =>
+      Array.isArray(ads?.video_sales_7d)
+        ? ads!.video_sales_7d!.filter(
+            (it): it is TikTokVideoSalesItem => Boolean(it && typeof it === 'object')
+          )
+        : [],
+    [ads?.video_sales_7d]
+  );
+  const videoSales30d = useMemo<TikTokVideoSalesItem[]>(
+    () =>
+      Array.isArray(ads?.video_sales_30d)
+        ? ads!.video_sales_30d!.filter(
+            (it): it is TikTokVideoSalesItem => Boolean(it && typeof it === 'object')
+          )
+        : [],
+    [ads?.video_sales_30d]
+  );
+
+  // Auto-select the first populated window if the currently selected one is empty
+  useEffect(() => {
+    if (salesWindow === '7d' && videoSales7d.length === 0) {
+      if (videoSalesToday.length > 0) setSalesWindow('today');
+      else if (videoSales30d.length > 0) setSalesWindow('30d');
+    } else if (salesWindow === 'today' && videoSalesToday.length === 0) {
+      if (videoSales7d.length > 0) setSalesWindow('7d');
+      else if (videoSales30d.length > 0) setSalesWindow('30d');
+    } else if (salesWindow === '30d' && videoSales30d.length === 0) {
+      if (videoSales7d.length > 0) setSalesWindow('7d');
+      else if (videoSalesToday.length > 0) setSalesWindow('today');
+    }
+  }, [salesWindow, videoSalesToday.length, videoSales7d.length, videoSales30d.length]);
+
+  const activeVideoSales = useMemo<TikTokVideoSalesItem[]>(() => {
+    if (salesWindow === 'today') return videoSalesToday;
+    if (salesWindow === '30d') return videoSales30d;
+    return videoSales7d;
+  }, [salesWindow, videoSalesToday, videoSales7d, videoSales30d]);
+
+  const videoSalesSummary = useMemo(
+    () => summarizeVideoSalesWindow(activeVideoSales),
+    [activeVideoSales]
+  );
+
+  const overviewTopVideoWindowLabel =
+    videoSales7d.length > 0
+      ? 'Last 7 Days'
+      : videoSalesToday.length > 0
+        ? 'Today'
+        : 'Last 30 Days';
+
+  const overviewTopVideoSummary = useMemo(
+    () =>
+      summarizeVideoSalesWindow(
+        videoSales7d.length > 0
+          ? videoSales7d
+          : videoSalesToday.length > 0
+            ? videoSalesToday
+            : videoSales30d
+      ),
+    [videoSales7d, videoSalesToday, videoSales30d]
+  );
+
+  const filteredVideoSales = useMemo(() => {
+    const q = salesSearch.trim().toLowerCase();
+    const list = activeVideoSales.filter((item) => {
+      const perf = classifyVideoSalesPerformance(item);
+      if (salesFilter !== 'all' && perf !== salesFilter) return false;
+      if (!q) return true;
+      return (
+        getVideoSalesTitle(item).toLowerCase().includes(q) ||
+        String(item.item_id || '').toLowerCase().includes(q) ||
+        String(item.status || '').toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (salesSort === 'orders') {
+        const diff = toFiniteNumber(b.orders) - toFiniteNumber(a.orders);
+        return diff !== 0 ? diff : toFiniteNumber(b.gmv_myr) - toFiniteNumber(a.gmv_myr);
+      }
+      if (salesSort === 'roas') {
+        return getVideoSalesRoas(b) - getVideoSalesRoas(a);
+      }
+      if (salesSort === 'spend') {
+        return toFiniteNumber(b.spend_myr) - toFiniteNumber(a.spend_myr);
+      }
+      return toFiniteNumber(b.gmv_myr) - toFiniteNumber(a.gmv_myr);
+    });
+  }, [activeVideoSales, salesFilter, salesSearch, salesSort]);
+
+  const videoSalesTabCount = videoSales7d.length || videoSalesToday.length || videoSales30d.length;
+
   return (
     <div className="space-y-6">
       {/* Page Header */}
@@ -324,6 +443,10 @@ export const TikTokPage: React.FC = () => {
           {(
             [
               { id: 'overview', label: 'Overview' },
+              {
+                id: 'video_sales',
+                label: `Video Sales (${videoSalesTabCount})`,
+              },
               {
                 id: 'videos',
                 label: `Top Videos (${profile?.videos?.length || 0})`,
@@ -778,12 +901,500 @@ export const TikTokPage: React.FC = () => {
                   </p>
                 </div>
               )}
+
+              {/* Quick-Glance Top Converting Video Callout */}
+              {overviewTopVideoSummary.topWinner && (
+                <button
+                  type="button"
+                  onClick={() => handleTabChange('video_sales')}
+                  className="mt-4 w-full text-left rounded-2xl bg-risev-soft/60 hover:bg-risev-soft border border-amber-200/80 px-4 py-3 transition-colors flex items-center justify-between gap-3 group"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-risev-ink">
+                      <Award className="w-3.5 h-3.5 shrink-0" />
+                      <span>Top Converting Video · {overviewTopVideoWindowLabel}</span>
+                    </div>
+                    <p className="text-xs font-semibold text-ink truncate mt-0.5">
+                      {getVideoSalesTitle(overviewTopVideoSummary.topWinner)}
+                    </p>
+                    <p className="text-[11px] text-ink-secondary mt-0.5 num">
+                      {toFiniteNumber(overviewTopVideoSummary.topWinner.orders)} orders ·{' '}
+                      <span className="font-semibold text-ink">
+                        {formatMYR(toFiniteNumber(overviewTopVideoSummary.topWinner.gmv_myr))}
+                      </span>{' '}
+                      ·{' '}
+                      <span className="font-bold text-emerald-700">
+                        {getVideoSalesRoas(overviewTopVideoSummary.topWinner) > 0
+                          ? `${getVideoSalesRoas(overviewTopVideoSummary.topWinner).toFixed(1)}x ROAS`
+                          : 'Organic'}
+                      </span>
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-ink shrink-0 group-hover:translate-x-0.5 transition-transform">
+                    <span>All Videos</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </span>
+                </button>
+              )}
             </section>
           </div>
         </div>
       )}
 
-      {/* TAB 2: TOP VIDEOS */}
+      {/* TAB 2: VIDEO SALES ATTRIBUTION (GMV MAX) */}
+      {tab === 'video_sales' && (
+        <div className="space-y-5">
+          {/* Window Switcher + Campaign Context */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-paper border border-hairline shadow-pill w-fit">
+              {(
+                [
+                  { id: 'today', label: 'Today', count: videoSalesToday.length },
+                  { id: '7d', label: 'Last 7 Days', count: videoSales7d.length },
+                  { id: '30d', label: 'Last 30 Days', count: videoSales30d.length },
+                ] as const
+              ).map((w) => {
+                const disabled = w.count === 0;
+                const active = salesWindow === w.id && !disabled;
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    aria-pressed={active}
+                    disabled={disabled}
+                    onClick={() => setSalesWindow(w.id)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                      active
+                        ? 'bg-ink text-white shadow-sm'
+                        : disabled
+                          ? 'text-ink-muted/50 cursor-not-allowed'
+                          : 'text-ink-secondary hover:text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    {w.label}
+                    {w.count > 0 && (
+                      <span className={`ml-1.5 text-[10px] ${active ? 'text-white/75' : 'text-ink-muted'}`}>
+                        ({w.count})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {ads?.video_sales_campaign_name && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-ink-secondary px-3 py-1.5 rounded-full bg-subtle border border-hairline w-fit">
+                <Film className="w-3.5 h-3.5 text-ink-muted" />
+                <span>
+                  Campaign: <strong className="text-ink">{ads.video_sales_campaign_name}</strong>
+                </span>
+              </span>
+            )}
+          </div>
+
+          {activeVideoSales.length === 0 ? (
+            <section className="editorial-card py-16 px-6 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-risev-soft text-risev-ink flex items-center justify-center mx-auto mb-3">
+                <Film className="w-5 h-5" />
+              </div>
+              <h2 className="font-display text-base font-bold text-ink">
+                No video-level sales data synced yet
+              </h2>
+              <p className="text-xs text-ink-muted mt-1 max-w-md mx-auto leading-relaxed">
+                Say <span className="font-semibold text-ink">“sync tiktok”</span> in Antigravity to pull per-video GMV Max orders, RM revenue, ROAS, and spend leaks directly from TikTok Ads.
+              </p>
+            </section>
+          ) : (
+            <>
+              {/* Executive 3-Card Spotlight Strip */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {/* Card 1: Window Attributed Totals */}
+                <div className="rounded-3xl bg-ink text-white p-5 shadow-card flex flex-col justify-between gap-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-white/60">
+                      Attributed Video Sales
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-risev text-ink text-[11px] font-extrabold num">
+                      {videoSalesSummary.blendedRoas > 0
+                        ? `${videoSalesSummary.blendedRoas.toFixed(2)}x ROAS`
+                        : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <p className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight num">
+                      {formatMYR(videoSalesSummary.totalGmv)}
+                    </p>
+                    <p className="text-xs text-white/70 mt-1 num">
+                      <strong className="text-white">{videoSalesSummary.totalOrders}</strong> orders ·{' '}
+                      {formatMYR(videoSalesSummary.totalSpend)} ad spend
+                      {videoSalesSummary.blendedCpa > 0
+                        ? ` · ${formatMYR(videoSalesSummary.blendedCpa)} CPA`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Card 2: #1 Top Converting Video */}
+                <div className="rounded-3xl bg-paper border border-emerald-200/80 p-5 shadow-card flex flex-col justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                      <Award className="w-3.5 h-3.5" />
+                      <span>#1 Top Converter</span>
+                    </span>
+                    {videoSalesSummary.topWinner && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold num">
+                        {getVideoSalesRoas(videoSalesSummary.topWinner) > 0
+                          ? `${getVideoSalesRoas(videoSalesSummary.topWinner).toFixed(1)}x ROAS`
+                          : '—'}
+                      </span>
+                    )}
+                  </div>
+                  {videoSalesSummary.topWinner ? (
+                    <>
+                      <p className="text-sm font-bold text-ink line-clamp-2 leading-snug">
+                        {getVideoSalesTitle(videoSalesSummary.topWinner)}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-xs text-ink-secondary num">
+                          <strong className="text-ink">
+                            {toFiniteNumber(videoSalesSummary.topWinner.orders)} orders
+                          </strong>{' '}
+                          · {formatMYR(toFiniteNumber(videoSalesSummary.topWinner.gmv_myr))} on{' '}
+                          {formatMYR(toFiniteNumber(videoSalesSummary.topWinner.spend_myr))}
+                        </span>
+                        {!isShopProductCardItem(videoSalesSummary.topWinner.item_id) && (
+                          <a
+                            href={sanitizeTikTokUrl(
+                              videoSalesSummary.topWinner.share_url,
+                              videoSalesSummary.topWinner.item_id,
+                              handleDisplay
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:underline shrink-0"
+                          >
+                            <span>Watch</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-ink-muted">No orders recorded in this window yet.</p>
+                  )}
+                </div>
+
+                {/* Card 3: Spend Leak Watch */}
+                <div
+                  className={`rounded-3xl p-5 shadow-card flex flex-col justify-between gap-3 border ${
+                    videoSalesSummary.topLeak
+                      ? 'bg-rose-50/50 border-rose-200/80'
+                      : 'bg-emerald-50/40 border-emerald-200/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider ${
+                        videoSalesSummary.topLeak ? 'text-rose-700' : 'text-emerald-700'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Spend Leak Watch</span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        videoSalesSummary.leaksCount > 0
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-emerald-100 text-emerald-700'
+                      }`}
+                    >
+                      {videoSalesSummary.leaksCount > 0
+                        ? `${videoSalesSummary.leaksCount} flagged`
+                        : 'Clean'}
+                    </span>
+                  </div>
+                  {videoSalesSummary.topLeak ? (
+                    <>
+                      <p className="text-sm font-bold text-ink line-clamp-2 leading-snug">
+                        {getVideoSalesTitle(videoSalesSummary.topLeak)}
+                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-xs text-rose-800 num">
+                          <strong>{formatMYR(toFiniteNumber(videoSalesSummary.topLeak.spend_myr))}</strong>{' '}
+                          spent · {toFiniteNumber(videoSalesSummary.topLeak.orders)} order
+                          {toFiniteNumber(videoSalesSummary.topLeak.orders) === 1 ? '' : 's'} (
+                          {getVideoSalesRoas(videoSalesSummary.topLeak).toFixed(2)}x)
+                        </span>
+                        {!isShopProductCardItem(videoSalesSummary.topLeak.item_id) && (
+                          <a
+                            href={sanitizeTikTokUrl(
+                              videoSalesSummary.topLeak.share_url,
+                              videoSalesSummary.topLeak.item_id,
+                              handleDisplay
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 hover:underline shrink-0"
+                          >
+                            <span>Inspect</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="text-xs text-emerald-800 leading-relaxed">
+                      Zero high-spend low-ROAS videos detected in this window. Your GMV Max budget is staying efficient.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Video Sales Breakdown Table */}
+              <section className="editorial-card overflow-hidden">
+                <div className="px-5 py-4 border-b border-hairline flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 flex-1">
+                    <div className="relative flex-1 min-w-[200px] max-w-sm">
+                      <Search className="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={salesSearch}
+                        onChange={(e) => setSalesSearch(e.target.value)}
+                        placeholder="Search selling video title or ID…"
+                        className="w-full pl-9 pr-3 py-2 text-xs rounded-full bg-subtle border border-hairline text-ink placeholder:text-ink-muted focus:outline-none focus:border-ink/30"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: `All (${activeVideoSales.length})` },
+                          { id: 'winner', label: `Winners (${videoSalesSummary.winnersCount})` },
+                          { id: 'leak', label: `Spend Leaks (${videoSalesSummary.leaksCount})` },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          aria-pressed={salesFilter === f.id}
+                          onClick={() => setSalesFilter(f.id)}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-all ${
+                            salesFilter === f.id
+                              ? f.id === 'leak'
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : f.id === 'winner'
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-ink text-white border-ink'
+                              : 'bg-paper text-ink-secondary border-hairline hover:bg-subtle'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-ink-muted mr-1">Sort:</span>
+                    {(
+                      [
+                        { id: 'gmv', label: 'GMV' },
+                        { id: 'orders', label: 'Orders' },
+                        { id: 'roas', label: 'ROAS' },
+                        { id: 'spend', label: 'Spend' },
+                      ] as const
+                    ).map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        aria-pressed={salesSort === s.id}
+                        onClick={() => setSalesSort(s.id)}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-all ${
+                          salesSort === s.id
+                            ? 'bg-risev text-ink border-risev'
+                            : 'bg-paper text-ink-secondary border-hairline hover:bg-subtle'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredVideoSales.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-ink-muted">
+                    No videos match your current filter.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[780px] text-xs">
+                      <thead>
+                        <tr className="border-b border-hairline bg-subtle/40 text-left text-[11px] text-ink-muted">
+                          <th className="py-3 pl-5 pr-2 font-semibold w-10 whitespace-nowrap">#</th>
+                          <th className="py-3 px-3 font-semibold whitespace-nowrap">Video / Creative</th>
+                          <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Orders</th>
+                          <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">GMV (RM)</th>
+                          <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Spend / CPA</th>
+                          <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">ROAS</th>
+                          <th className="py-3 px-3 font-semibold text-right whitespace-nowrap">Clicks / CVR</th>
+                          <th className="py-3 pl-3 pr-5 font-semibold text-right whitespace-nowrap">Watch</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-hairline">
+                        {filteredVideoSales.map((item, idx) => {
+                          const perf = classifyVideoSalesPerformance(item);
+                          const isShopCard = isShopProductCardItem(item.item_id);
+                          const orders = toFiniteNumber(item.orders);
+                          const gmv = toFiniteNumber(item.gmv_myr);
+                          const spend = toFiniteNumber(item.spend_myr);
+                          const roas = getVideoSalesRoas(item);
+                          const cpa = orders > 0 ? spend / orders : toFiniteNumber(item.cpa_myr);
+                          const clicks = toFiniteNumber(item.clicks);
+                          const cvr = toFiniteNumber(item.cvr_pct);
+                          const gmvSharePct =
+                            videoSalesSummary.totalGmv > 0
+                              ? Math.min(100, Math.round((gmv / videoSalesSummary.totalGmv) * 100))
+                              : 0;
+                          const url = !isShopCard
+                            ? sanitizeTikTokUrl(item.share_url, item.item_id, handleDisplay)
+                            : '';
+
+                          const roasBadgeClass =
+                            roas >= 6
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : roas >= 2.5
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : spend > 0
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-subtle text-ink-muted border-hairline';
+
+                          return (
+                            <tr key={`${item.item_id}-${idx}`} className="hover:bg-subtle/40 transition-colors">
+                              <td className="py-3.5 pl-5 pr-2 align-top whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold num ${
+                                    idx === 0 && orders > 0
+                                      ? 'bg-risev text-ink'
+                                      : idx < 3 && orders > 0
+                                        ? 'bg-ink text-white'
+                                        : 'bg-subtle text-ink-secondary'
+                                  }`}
+                                >
+                                  {idx + 1}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 min-w-[220px] max-w-[340px]">
+                                <div className="flex items-start gap-2.5">
+                                  <div
+                                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                                      isShopCard
+                                        ? 'bg-sky-50 text-sky-700'
+                                        : perf === 'winner'
+                                          ? 'bg-emerald-50 text-emerald-700'
+                                          : perf === 'leak'
+                                            ? 'bg-rose-50 text-rose-600'
+                                            : 'bg-risev-soft text-risev-ink'
+                                    }`}
+                                  >
+                                    {isShopCard ? (
+                                      <ShoppingBag className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Play className="w-3.5 h-3.5 fill-current" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-ink line-clamp-2 leading-snug">
+                                      {getVideoSalesTitle(item)}
+                                    </p>
+                                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                      {perf === 'winner' && (
+                                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[10px] font-bold">
+                                          Winner
+                                        </span>
+                                      )}
+                                      {perf === 'leak' && (
+                                        <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200/80 text-[10px] font-bold">
+                                          Spend Leak
+                                        </span>
+                                      )}
+                                      {item.status && (
+                                        <span className="px-2 py-0.5 rounded-full bg-subtle text-ink-muted text-[10px] font-medium uppercase tracking-wide">
+                                          {item.status.replace(/_/g, ' ')}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-3 text-right font-bold text-ink num align-top whitespace-nowrap">
+                                {orders.toLocaleString()}
+                              </td>
+                              <td className="py-3.5 px-3 text-right align-top min-w-[125px] whitespace-nowrap">
+                                <p className="font-bold text-ink num">{formatMYR(gmv)}</p>
+                                {gmv > 0 && (
+                                  <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                                    <div className="w-16 h-1.5 rounded-full bg-subtle overflow-hidden">
+                                      <div
+                                        className="h-full rounded-full bg-risev"
+                                        style={{ width: `${Math.max(6, gmvSharePct)}%` }}
+                                      />
+                                    </div>
+                                    <span className="text-[10px] text-ink-muted num">{gmvSharePct}%</span>
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-3 text-right align-top whitespace-nowrap">
+                                <p className="font-semibold text-ink num">{formatMYR(spend)}</p>
+                                <p className="text-[10px] text-ink-muted num mt-0.5">
+                                  {orders > 0
+                                    ? cpa > 0
+                                      ? `CPA ${formatMYR(cpa)}`
+                                      : 'RM 0 ad spend'
+                                    : 'No orders'}
+                                </p>
+                              </td>
+                              <td className="py-3.5 px-3 text-right align-top whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border num ${roasBadgeClass}`}
+                                >
+                                  {roas > 0 ? `${roas.toFixed(2)}x` : spend > 0 ? '0.00x' : '—'}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 text-right align-top whitespace-nowrap">
+                                <p className="text-ink-secondary num">{clicks.toLocaleString()} clicks</p>
+                                <p className="text-[10px] text-ink-muted num mt-0.5">
+                                  {cvr > 0 ? `${cvr.toFixed(1)}% CVR` : '—'}
+                                </p>
+                              </td>
+                              <td className="py-3.5 pl-3 pr-5 text-right align-top whitespace-nowrap">
+                                {url ? (
+                                  <a
+                                    href={url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-subtle hover:bg-risev-soft text-ink text-[11px] font-semibold transition-colors"
+                                  >
+                                    <span>Watch</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                ) : (
+                                  <span className="text-[11px] text-ink-muted">Shop Tab</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: TOP VIDEOS */}
       {tab === 'videos' && (
         <section className="editorial-card overflow-hidden">
           <div className="px-5 py-4 border-b border-hairline flex flex-col sm:flex-row sm:items-center justify-between gap-3">
