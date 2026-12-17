@@ -250,7 +250,7 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
               disabled={loading || queueCandidates.length === 0}
               onClick={() => {
                 setActiveWhatsAppItem(null);
-                setActiveQueue(queueCandidates);
+                setActiveQueue([...queueCandidates]);
               }}
               className="btn-primary text-xs py-2 px-4"
               title="Start Rapid Outreach Queue (auto-skips contacted in 7d & no-phone stores)"
@@ -427,7 +427,10 @@ export const GrowthRadarSection: React.FC<GrowthRadarSectionProps> = ({ onInspec
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setActiveWhatsAppItem(it)}
+                            onClick={() => {
+                              setActiveQueue(null);
+                              setActiveWhatsAppItem(it);
+                            }}
                             className="btn-primary text-xs py-1.5 px-3.5"
                           >
                             <Sparkles className="w-3.5 h-3.5" />

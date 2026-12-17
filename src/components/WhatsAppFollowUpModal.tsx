@@ -15,6 +15,13 @@ import {
 } from 'lucide-react';
 import { pb } from '../lib/pocketbase';
 import { useToast } from '../context/ToastContext';
+import {
+  buildVerifiedWhatsAppDispatch,
+  EMPTY_DRAFT_STATE,
+  isDraftBoundToTarget,
+  stripExclamations,
+  type DraftState,
+} from '../lib/whatsappOutreach';
 
 export type GrowthSegment = 'hot_pro' | 'onboarding_rescue' | 'silent_churn';
 
@@ -52,6 +59,7 @@ export interface GrowthRadarItem {
 }
 
 interface PrefetchedDraft {
+  merchantId: string;
   draft: string;
   source: 'ai' | 'fallback';
   model: string;
@@ -90,10 +98,6 @@ function getQuickHints(item: GrowthRadarItem): string[] {
   ];
 }
 
-function stripExclamations(text: string): string {
-  return String(text || '').replace(/[!！]+/g, '.');
-}
-
 function cacheKey(target: GrowthRadarItem): string {
   return `${target.merchant_id}:${target.segment}`;
 }
@@ -120,13 +124,9 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
   const isQueueComplete = Boolean(isQueueMode && queue && queueIdx >= queue.length);
   const isOpen = Boolean(item || (queue && queue.length > 0));
 
-  const [draft, setDraft] = useState('');
+  const [draftState, setDraftState] = useState<DraftState>(EMPTY_DRAFT_STATE);
   const [customNote, setCustomNote] = useState('');
   const [loadingDraft, setLoadingDraft] = useState(false);
-  const [draftMeta, setDraftMeta] = useState<{ source: 'ai' | 'fallback' | ''; model: string }>({
-    source: '',
-    model: '',
-  });
   const [nextPrefetchState, setNextPrefetchState] = useState<'idle' | 'loading' | 'ready'>('idle');
   const [copied, setCopied] = useState(false);
   const [loggingOutreach, setLoggingOutreach] = useState(false);
@@ -136,10 +136,12 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
   const requestSeqRef = useRef(0);
   const pendingLogsRef = useRef(0);
   const markedDoneRef = useRef(false);
+  const activeMerchantIdRef = useRef('');
   const nextItemKeyRef = useRef('');
   const prefetchCacheRef = useRef<Map<string, PrefetchedDraft>>(new Map());
   const prefetchInFlightRef = useRef<Map<string, Promise<PrefetchedDraft>>>(new Map());
 
+  activeMerchantIdRef.current = currentItem ? currentItem.merchant_id : '';
   nextItemKeyRef.current = nextItem ? cacheKey(nextItem) : '';
 
   // Reset queue state whenever a new queue session opens/closes
@@ -150,35 +152,51 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
     setQueueIdx(0);
     setSentCount(0);
     setSkippedCount(0);
+    setDraftState(EMPTY_DRAFT_STATE);
     setNextPrefetchState('idle');
   }, [queue]);
 
   const generateDraft = useCallback(
     async (target: GrowthRadarItem, noteOverride?: string) => {
       const seq = ++requestSeqRef.current;
+      const targetMerchantId = target.merchant_id;
       setLoadingDraft(true);
       setCopied(false);
       try {
         const res: any = await pb.send('/api/risev/admin/growth/draft-whatsapp', {
           method: 'POST',
           body: {
-            merchant_id: target.merchant_id,
+            merchant_id: targetMerchantId,
             segment: target.segment,
             custom_note: (noteOverride ?? customNote).trim(),
           },
           requestKey: null,
         });
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current || activeMerchantIdRef.current !== targetMerchantId) {
+          return;
+        }
+        const responseMerchantId = String(res?.context?.merchant_id || targetMerchantId);
+        if (responseMerchantId !== targetMerchantId) {
+          throw new Error('Draft response did not match target merchant');
+        }
         const cleaned = stripExclamations(res?.draft || '');
         const source: 'ai' | 'fallback' = res?.source === 'ai' ? 'ai' : 'fallback';
         const model = String(res?.model || '');
-        setDraft(cleaned);
-        setDraftMeta({ source, model });
+        setDraftState({
+          merchantId: targetMerchantId,
+          text: cleaned,
+          source,
+          model,
+        });
       } catch (err: any) {
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current || activeMerchantIdRef.current !== targetMerchantId) {
+          return;
+        }
         toast.error('Could not generate draft', err?.response?.message || err?.message);
       } finally {
-        if (seq === requestSeqRef.current) setLoadingDraft(false);
+        if (seq === requestSeqRef.current && activeMerchantIdRef.current === targetMerchantId) {
+          setLoadingDraft(false);
+        }
       }
     },
     [customNote, toast]
@@ -189,38 +207,56 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
     const seq = ++requestSeqRef.current;
     markedDoneRef.current = false;
 
-    if (!currentItem) return;
+    if (!currentItem) {
+      setDraftState(EMPTY_DRAFT_STATE);
+      return;
+    }
 
+    const targetMerchantId = currentItem.merchant_id;
     setCustomNote('');
     setCopied(false);
     setMarkedDone(false);
 
     const key = cacheKey(currentItem);
     const cached = prefetchCacheRef.current.get(key);
-    if (cached) {
-      setDraft(cached.draft);
-      setDraftMeta({ source: cached.source, model: cached.model });
+    if (cached && cached.merchantId === targetMerchantId) {
+      setDraftState({
+        merchantId: cached.merchantId,
+        text: cached.draft,
+        source: cached.source,
+        model: cached.model,
+      });
       setLoadingDraft(false);
     } else {
       const inFlight = prefetchInFlightRef.current.get(key);
       if (inFlight) {
-        setDraft('');
-        setDraftMeta({ source: '', model: '' });
+        setDraftState(EMPTY_DRAFT_STATE);
         setLoadingDraft(true);
         inFlight
           .then((result) => {
-            if (seq !== requestSeqRef.current) return;
-            setDraft(result.draft);
-            setDraftMeta({ source: result.source, model: result.model });
+            if (
+              seq !== requestSeqRef.current ||
+              activeMerchantIdRef.current !== targetMerchantId ||
+              result.merchantId !== targetMerchantId
+            ) {
+              return;
+            }
+            setDraftState({
+              merchantId: result.merchantId,
+              text: result.draft,
+              source: result.source,
+              model: result.model,
+            });
             setLoadingDraft(false);
           })
           .catch(() => {
-            if (seq !== requestSeqRef.current) return;
+            if (seq !== requestSeqRef.current || activeMerchantIdRef.current !== targetMerchantId) {
+              return;
+            }
             generateDraft(currentItem, '');
           });
       } else {
-        setDraft('');
-        setDraftMeta({ source: '', model: '' });
+        setDraftState(EMPTY_DRAFT_STATE);
         generateDraft(currentItem, '');
       }
     }
@@ -236,8 +272,10 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
       setNextPrefetchState('idle');
       return;
     }
+    const nextMerchantId = nextItem.merchant_id;
     const key = cacheKey(nextItem);
-    if (prefetchCacheRef.current.has(key)) {
+    const existingCached = prefetchCacheRef.current.get(key);
+    if (existingCached && existingCached.merchantId === nextMerchantId) {
       setNextPrefetchState('ready');
       return;
     }
@@ -257,14 +295,19 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
       .send('/api/risev/admin/growth/draft-whatsapp', {
         method: 'POST',
         body: {
-          merchant_id: nextItem.merchant_id,
+          merchant_id: nextMerchantId,
           segment: nextItem.segment,
           custom_note: '',
         },
         requestKey: null,
       })
       .then((res: any) => {
+        const responseMerchantId = String(res?.context?.merchant_id || nextMerchantId);
+        if (responseMerchantId !== nextMerchantId) {
+          throw new Error('Prefetch response did not match target merchant');
+        }
         const result: PrefetchedDraft = {
+          merchantId: nextMerchantId,
           draft: stripExclamations(res?.draft || ''),
           source: res?.source === 'ai' ? 'ai' : 'fallback',
           model: String(res?.model || ''),
@@ -359,16 +402,18 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
 
   if (!currentItem) return null;
 
-  const cleanDraft = stripExclamations(draft).trim();
+  const isDraftForCurrent = isDraftBoundToTarget(currentItem, draftState);
+  const visibleDraft = isDraftForCurrent ? draftState.text : '';
+  const cleanDraft = isDraftForCurrent ? stripExclamations(draftState.text).trim() : '';
   const cleanWaDigits = String(currentItem.wa_phone || '').replace(/\D/g, '');
-  const waUrl =
-    cleanWaDigits.length >= 7
-      ? `https://wa.me/${cleanWaDigits}?text=${encodeURIComponent(cleanDraft)}`
-      : '';
-  const canSendWhatsApp = Boolean(waUrl && !loadingDraft && cleanDraft);
+  const hasValidPhone = cleanWaDigits.length >= 7;
+  const verifiedDispatch = !loadingDraft
+    ? buildVerifiedWhatsAppDispatch(currentItem, draftState)
+    : ({ ok: false, reason: 'merchant_mismatch' } as const);
+  const canSendWhatsApp = verifiedDispatch.ok;
 
   const handleCopy = async () => {
-    if (!cleanDraft) return;
+    if (loadingDraft || !isDraftForCurrent || !cleanDraft) return;
     try {
       await navigator.clipboard.writeText(cleanDraft);
       setCopied(true);
@@ -376,6 +421,24 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       toast.error('Copy failed');
+    }
+  };
+
+  const handleOpenWhatsApp = () => {
+    if (loadingDraft) return;
+    if (isQueueMode && markedDoneRef.current) return;
+
+    const targetSnapshot = currentItem;
+    const dispatch = buildVerifiedWhatsAppDispatch(targetSnapshot, draftState);
+    if (!dispatch.ok) return;
+
+    // Open WhatsApp synchronously with the frozen (merchant, draft) snapshot
+    // BEFORE advancing queueIdx so React's re-render can never swap the recipient
+    // phone number out from under the message text.
+    window.open(dispatch.url, '_blank', 'noopener,noreferrer');
+
+    if (!markedDoneRef.current) {
+      void logOutreachForTarget(targetSnapshot, dispatch.cleanDraft, isQueueMode);
     }
   };
 
@@ -625,12 +688,12 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
               <span className="text-xs font-semibold text-ink-secondary">
                 WhatsApp Message Draft (calm Malay · zero &ldquo;!&rdquo;)
               </span>
-              {draftMeta.source === 'ai' ? (
+              {isDraftForCurrent && draftState.source === 'ai' ? (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-risev-soft text-risev-ink">
                   <Sparkles className="w-3 h-3 text-amber-600" />
-                  DeepSeek{draftMeta.model ? ` · ${draftMeta.model.split('/').pop()}` : ''}
+                  DeepSeek{draftState.model ? ` · ${draftState.model.split('/').pop()}` : ''}
                 </span>
-              ) : draftMeta.source === 'fallback' ? (
+              ) : isDraftForCurrent && draftState.source === 'fallback' ? (
                 <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-subtle text-ink-muted">
                   Template draft
                 </span>
@@ -646,8 +709,16 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
               <textarea
                 aria-label="WhatsApp message draft"
                 rows={6}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                value={visibleDraft}
+                onChange={(e) => {
+                  const nextText = e.target.value;
+                  const targetId = currentItem.merchant_id;
+                  setDraftState((prev) =>
+                    prev.merchantId === targetId
+                      ? { ...prev, text: nextText }
+                      : { merchantId: targetId, text: nextText, source: '', model: '' }
+                  );
+                }}
                 className="editorial-input text-sm leading-relaxed resize-y"
               />
             )}
@@ -668,7 +739,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
           ) : (
             <button
               type="button"
-              disabled={loadingDraft || loggingOutreach || markedDone}
+              disabled={loadingDraft || loggingOutreach || markedDone || !isDraftForCurrent || !cleanDraft}
               onClick={() => logOutreachForTarget(currentItem, cleanDraft, false)}
               className="btn-secondary text-xs py-2 px-3.5"
             >
@@ -684,7 +755,7 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={loadingDraft || !cleanDraft}
+              disabled={loadingDraft || !isDraftForCurrent || !cleanDraft}
               onClick={handleCopy}
               className="btn-secondary text-xs py-2 px-3.5"
             >
@@ -692,26 +763,16 @@ export const WhatsAppFollowUpModal: React.FC<WhatsAppFollowUpModalProps> = ({
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
 
-            {waUrl ? (
-              canSendWhatsApp ? (
-                <a
-                  href={waUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => {
-                    logOutreachForTarget(currentItem, cleanDraft, isQueueMode);
-                  }}
-                  className="btn-primary text-xs py-2 px-4"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>{isQueueMode ? 'Open WhatsApp & Next' : 'Open WhatsApp'}</span>
-                </a>
-              ) : (
-                <button type="button" disabled className="btn-primary text-xs py-2 px-4">
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>{isQueueMode ? 'Open WhatsApp & Next' : 'Open WhatsApp'}</span>
-                </button>
-              )
+            {hasValidPhone ? (
+              <button
+                type="button"
+                disabled={!canSendWhatsApp}
+                onClick={handleOpenWhatsApp}
+                className="btn-primary text-xs py-2 px-4"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{isQueueMode ? 'Open WhatsApp & Next' : 'Open WhatsApp'}</span>
+              </button>
             ) : (
               <span className="text-xs text-ink-muted px-2">No phone number</span>
             )}
