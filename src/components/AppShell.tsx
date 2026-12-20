@@ -83,7 +83,7 @@ export const AppShell: React.FC = () => {
         hasDemoCol
       );
 
-      const [txns, standsPage, subs] = await Promise.all([
+      const [txns, standsPage, subs, shipmentsRes] = await Promise.all([
         pb
           .collection('company_transactions')
           .getFullList({
@@ -108,9 +108,27 @@ export const AppShell: React.FC = () => {
             requestKey: null,
           })
           .catch(() => []),
+        pb
+          .send<{ counts?: { pending_shipment?: number } }>('/api/risev/admin/stand-shipments', {
+            method: 'GET',
+            requestKey: null,
+          })
+          .catch(() => null),
       ]);
 
       const next: AlertItem[] = [];
+
+      const pendingShipCount = Number(shipmentsRes?.counts?.pending_shipment || 0);
+      if (pendingShipCount > 0) {
+        next.push({
+          id: 'pending-stand-shipments',
+          title: `${pendingShipCount} stand order${pendingShipCount === 1 ? '' : 's'} ready to ship`,
+          detail: 'Pack free extra-branch NFC stand(s) & paste tracking number.',
+          tone: 'amber',
+          to: '/stands?tab=shipments',
+          icon: 'stand',
+        });
+      }
 
       let missingCount = 0;
       for (const t of txns as any[]) {
