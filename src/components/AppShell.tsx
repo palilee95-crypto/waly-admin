@@ -6,6 +6,7 @@ import {
   Wallet,
   Store,
   QrCode,
+  Truck,
   PlayCircle,
   Headphones,
   Settings,
@@ -38,6 +39,7 @@ const NAV_ITEMS = [
   { to: '/finance', label: 'Finance & LHDN', icon: Wallet, end: false },
   { to: '/merchants', label: 'Merchants', icon: Store, end: false },
   { to: '/stands', label: 'Stands & QR', icon: QrCode, end: false },
+  { to: '/shipments', label: 'Shipments', icon: Truck, end: false },
   { to: '/tiktok', label: 'TikTok', icon: PlayCircle, end: false },
   { to: '/support', label: 'Support', icon: Headphones, end: false },
 ];
@@ -65,6 +67,7 @@ export const AppShell: React.FC = () => {
 
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
+  const [pendingShipmentsCount, setPendingShipmentsCount] = useState(0);
 
   const bellRef = useRef<HTMLDivElement>(null);
   const avatarRef = useRef<HTMLDivElement>(null);
@@ -119,13 +122,14 @@ export const AppShell: React.FC = () => {
       const next: AlertItem[] = [];
 
       const pendingShipCount = Number(shipmentsRes?.counts?.pending_shipment || 0);
+      setPendingShipmentsCount(pendingShipCount);
       if (pendingShipCount > 0) {
         next.push({
           id: 'pending-stand-shipments',
           title: `${pendingShipCount} stand order${pendingShipCount === 1 ? '' : 's'} ready to ship`,
           detail: 'Pack free extra-branch NFC stand(s) & paste tracking number.',
           tone: 'amber',
-          to: '/stands?tab=shipments',
+          to: '/shipments',
           icon: 'stand',
         });
       }
@@ -290,14 +294,19 @@ export const AppShell: React.FC = () => {
                 to={to}
                 end={end}
                 className={({ isActive }) =>
-                  `px-4 py-1.5 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap ${
+                  `inline-flex items-center gap-1.5 px-3 xl:px-4 py-1.5 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap ${
                     isActive
                       ? 'bg-risev text-ink shadow-pill'
                       : 'text-ink-secondary hover:text-ink hover:bg-paper/70'
                   }`
                 }
               >
-                {label}
+                <span>{label}</span>
+                {to === '/shipments' && pendingShipmentsCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-extrabold bg-[#1C1D22] text-[#FFC700] num">
+                    {pendingShipmentsCount}
+                  </span>
+                )}
               </NavLink>
             ))}
           </nav>
@@ -522,7 +531,12 @@ export const AppShell: React.FC = () => {
                   }
                 >
                   <Icon className="w-4 h-4" />
-                  <span>{label}</span>
+                  <span className="flex-1">{label}</span>
+                  {to === '/shipments' && pendingShipmentsCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold bg-[#1C1D22] text-[#FFC700] num">
+                      {pendingShipmentsCount}
+                    </span>
+                  )}
                 </NavLink>
               ))}
             </nav>
@@ -570,7 +584,7 @@ export const AppShell: React.FC = () => {
               title={label}
               aria-label={label}
               className={({ isActive }) =>
-                `w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
+                `relative w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
                   isActive
                     ? 'bg-risev text-ink shadow-pill'
                     : 'text-ink-secondary hover:bg-subtle hover:text-ink'
@@ -578,6 +592,9 @@ export const AppShell: React.FC = () => {
               }
             >
               <Icon className="w-[19px] h-[19px]" strokeWidth={2} />
+              {to === '/shipments' && pendingShipmentsCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-paper" />
+              )}
             </NavLink>
           ))}
 
