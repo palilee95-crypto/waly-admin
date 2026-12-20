@@ -6,6 +6,7 @@ import {
   Wallet,
   Store,
   QrCode,
+  Truck,
   PlayCircle,
   LifeBuoy,
   Receipt,
@@ -95,6 +96,14 @@ const STATIC_ITEMS: SearchResult[] = [
     subtitle: 'Batch generator, 29mm sticker PDF, swaps & demo stands',
     path: '/stands',
     icon: <QrCode className="w-4 h-4 text-ink-muted" />,
+  },
+  {
+    id: 'pg-shipments',
+    group: 'Page',
+    title: 'Stand Shipments',
+    subtitle: 'Pack extra-branch NFC stands, copy address & paste tracking',
+    path: '/shipments',
+    icon: <Truck className="w-4 h-4 text-ink-muted" />,
   },
   {
     id: 'pg-tiktok',

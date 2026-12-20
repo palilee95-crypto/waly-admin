@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import {
   QrCode,
@@ -21,16 +21,14 @@ import {
   Package,
   CheckSquare,
   ArrowUpRight,
-  Truck,
 } from 'lucide-react';
-import { StandShipmentsTab } from '../components/StandShipmentsTab';
 import { pb } from '../lib/pocketbase';
 import { generateActivationQrSheetPdf } from '../lib/activationQrSheetPdf';
 import { isDemoRecord, supportsIsDemoFilter } from '../lib/demoFilter';
 import { downloadBlob, formatDate, getEnvInfo, writeAdminAudit } from '../lib/format';
 import { useToast } from '../context/ToastContext';
 
-type StandsTab = 'codes' | 'shipments' | 'replace' | 'demo';
+type StandsTab = 'codes' | 'replace' | 'demo';
 
 const CHARSET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 function randomBlock(len = 4): string {
@@ -59,10 +57,10 @@ function parseDemoRemark(remark: string): { standNum: string; standOrder: number
 export const StandsPage: React.FC = () => {
   const toast = useToast();
   const env = getEnvInfo();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [tab, setTab] = useState<StandsTab>('codes');
-  const [pendingShipmentsCount, setPendingShipmentsCount] = useState(0);
   const [codes, setCodes] = useState<any[]>([]);
   const [demoMerchants, setDemoMerchants] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,13 +99,12 @@ export const StandsPage: React.FC = () => {
 
   // Demo reset state
   const [resettingDemoId, setResettingDemoId] = useState<string | null>(null);
-  const [shipmentsRefreshKey, setShipmentsRefreshKey] = useState(0);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const hasDemoCol = await supportsIsDemoFilter();
-      const [allCodes, dMerchants, shipRes] = await Promise.all([
+      const [allCodes, dMerchants] = await Promise.all([
         pb
           .collection('activation_codes')
           .getFullList({
@@ -125,18 +122,9 @@ export const StandsPage: React.FC = () => {
           })
           .then((list) => list.filter(isDemoRecord))
           .catch(() => []),
-        pb
-          .send<{ counts?: { pending_shipment?: number } }>('/api/risev/admin/stand-shipments', {
-            method: 'GET',
-            requestKey: null,
-          })
-          .catch(() => null),
       ]);
       setCodes(allCodes);
       setDemoMerchants(dMerchants);
-      if (shipRes?.counts && typeof shipRes.counts.pending_shipment === 'number') {
-        setPendingShipmentsCount(shipRes.counts.pending_shipment);
-      }
     } catch (err: any) {
       toast.error('Failed to load stand codes', err?.message);
     } finally {
@@ -155,7 +143,11 @@ export const StandsPage: React.FC = () => {
     let dirty = false;
     const next = new URLSearchParams(searchParams);
 
-    if (t === 'replace' || t === 'demo' || t === 'codes' || t === 'shipments') {
+    if (t === 'shipments') {
+      navigate('/shipments', { replace: true });
+      return;
+    }
+    if (t === 'replace' || t === 'demo' || t === 'codes') {
       setTab(t);
       next.delete('tab');
       dirty = true;
@@ -173,7 +165,7 @@ export const StandsPage: React.FC = () => {
       dirty = true;
     }
     if (dirty) setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [navigate, searchParams, setSearchParams]);
 
   const regularCodes = useMemo(
     () => codes.filter((c) => !String(c.code || '').startsWith('RSVD-') && c.plan !== 'affiliate_demo'),
@@ -478,10 +470,7 @@ export const StandsPage: React.FC = () => {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              void loadData();
-              setShipmentsRefreshKey((k) => k + 1);
-            }}
+            onClick={loadData}
             disabled={loading}
             className="btn-secondary text-xs py-2 px-3.5"
           >
@@ -507,11 +496,6 @@ export const StandsPage: React.FC = () => {
         {(
           [
             { id: 'codes', label: `Activation Codes (${regularCodes.length})`, icon: QrCode },
-            {
-              id: 'shipments',
-              label: pendingShipmentsCount > 0 ? `Stand Shipments (${pendingShipmentsCount})` : 'Stand Shipments',
-              icon: Truck,
-            },
             { id: 'replace', label: 'Replacement Swap', icon: Repeat },
             { id: 'demo', label: `Demo Stands (${demoRows.length})`, icon: Sparkles },
           ] as const
@@ -1099,14 +1083,6 @@ export const StandsPage: React.FC = () => {
             </table>
           </div>
         </section>
-      )}
-
-      {/* TAB: STAND SHIPMENTS */}
-      {tab === 'shipments' && (
-        <StandShipmentsTab
-          onCountsChange={setPendingShipmentsCount}
-          refreshKey={shipmentsRefreshKey}
-        />
       )}
 
       {/* Batch Generate Modal */}

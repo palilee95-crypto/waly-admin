@@ -8,6 +8,7 @@ import { OverviewPage } from './pages/OverviewPage';
 import { FinancePage } from './pages/FinancePage';
 import { MerchantsPage } from './pages/MerchantsPage';
 import { StandsPage } from './pages/StandsPage';
+import { ShipmentsPage } from './pages/ShipmentsPage';
 import { SupportToolsPage } from './pages/SupportToolsPage';
 import { TikTokPage } from './pages/TikTokPage';
 
@@ -45,6 +46,7 @@ const AppRoutes: React.FC = () => {
         <Route path="/finance" element={<FinancePage />} />
         <Route path="/merchants" element={<MerchantsPage />} />
         <Route path="/stands" element={<StandsPage />} />
+        <Route path="/shipments" element={<ShipmentsPage />} />
         <Route path="/tiktok" element={<TikTokPage />} />
         <Route path="/support" element={<SupportToolsPage />} />
       </Route>
